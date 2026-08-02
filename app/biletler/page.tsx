@@ -84,7 +84,7 @@ type BiletlerPanelTicketRow = {
   customer_name: string;
   customer_phone: string | null;
   tattoo_date: string;
-  status: "bekliyor" | "yapildi" | "iptal";
+  status: "bekliyor" | "devam_ediyor" | "yapildi" | "iptal";
   has_guarantee: boolean;
   created_at: string;
   designer_member_id: string | null;
@@ -108,6 +108,7 @@ function studioRoleToOldRole(role: CurrentStudio["role"] | StudioStaffMember["ro
 
 function ticketStatusToOldStatus(status: BiletlerPanelTicketRow["status"]) {
   if (status === "bekliyor") return "beklemede";
+  if (status === "devam_ediyor") return "devam_ediyor";
   if (status === "yapildi") return "yapildi";
   if (status === "iptal") return "iptal";
   return "beklemede";
@@ -448,6 +449,7 @@ export default function BiletlerPage() {
   function durumEtiketi(durum: string) {
     if (durum === "randevu") return "Randevu";
     if (durum === "beklemede") return "Beklemede";
+    if (durum === "devam_ediyor") return "Devam Ediyor";
     if (durum === "yapildi") return "Yapıldı";
     if (durum === "iptal") return "İptal";
 
@@ -455,6 +457,10 @@ export default function BiletlerPage() {
   }
 
   function durumClass(durum: string) {
+    if (durum === "devam_ediyor") {
+      return "rounded-full bg-cyan-500/10 border border-cyan-500/30 px-3 py-1 text-xs font-semibold text-cyan-200";
+    }
+
     if (durum === "yapildi") {
       return "rounded-full bg-emerald-500/10 border border-emerald-500/30 px-3 py-1 text-xs font-semibold text-emerald-200";
     }
@@ -626,7 +632,11 @@ export default function BiletlerPage() {
   ).length;
 
   const bekleyenSayisi = filteredTickets.filter((ticket) => {
-    return ticket.durum === "randevu" || ticket.durum === "beklemede";
+    return (
+      ticket.durum === "randevu" ||
+      ticket.durum === "beklemede" ||
+      ticket.durum === "devam_ediyor"
+    );
   }).length;
 
   const refreshSayisi = filteredTickets.filter((ticket) =>
@@ -835,6 +845,7 @@ export default function BiletlerPage() {
                 <option value="tum">Tüm durumlar</option>
                 <option value="randevu">Randevu</option>
                 <option value="beklemede">Beklemede</option>
+                <option value="devam_ediyor">Devam Ediyor</option>
                 <option value="yapildi">Yapıldı</option>
                 <option value="iptal">İptal</option>
               </select>

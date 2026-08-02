@@ -18,6 +18,8 @@ import {
 type UserRole = "owner" | "admin" | "tasarimci" | "dovmeci";
 type OdemeYontemi = "nakit" | "kart";
 type OdemeFiltresi = "tum" | OdemeYontemi;
+type TicketDurum = "bekliyor" | "devam_ediyor" | "yapildi" | "iptal";
+type SessionDurum = "planned" | "completed" | "postponed" | "cancelled";
 
 type Profile = {
   id: string;
@@ -36,6 +38,27 @@ type Payment = {
   odeme_tarihi: string;
   odeme_tutari: number;
   odeme_yontemi: OdemeYontemi | null;
+  session_id?: string | null;
+  session_number?: number | null;
+  session_title?: string | null;
+};
+
+type TicketSession = {
+  id: string;
+  ticket_id: string;
+  session_number: number;
+  session_title: string;
+  appointment_date: string;
+  appointment_time: string | null;
+  artist_member_id: string | null;
+  artist_name: string | null;
+  status: SessionDurum;
+  planned_amount: number;
+  paid_amount: number;
+  notes: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 type TicketRefresh = {
@@ -61,6 +84,19 @@ type Ticket = {
   ticket_finances: Finance | Finance[] | null;
   ticket_payments: Payment[] | null;
   ticket_refreshes: TicketRefresh[] | null;
+  ticket_sessions: TicketSession[];
+  total_session_count: number;
+  planned_session_count: number;
+  completed_session_count: number;
+  postponed_session_count: number;
+  cancelled_session_count: number;
+  next_session_id: string | null;
+  next_session_number: number | null;
+  next_session_title: string | null;
+  next_session_date: string | null;
+  next_session_time: string | null;
+  next_session_artist_member_id: string | null;
+  next_session_artist_name: string | null;
 };
 
 type AdminPanelTicketRow = {
@@ -70,7 +106,7 @@ type AdminPanelTicketRow = {
   customer_name: string;
   customer_phone: string | null;
   tattoo_date: string;
-  status: "bekliyor" | "yapildi" | "iptal";
+  status: TicketDurum;
   has_guarantee: boolean;
   created_at: string;
   designer_member_id: string | null;
@@ -79,6 +115,19 @@ type AdminPanelTicketRow = {
   source: "kapi_musterisi" | "sosyal_medya" | "diger";
   payments: Payment[] | null;
   refreshes: TicketRefresh[] | null;
+  sessions: TicketSession[] | null;
+  total_session_count: number | string | null;
+  planned_session_count: number | string | null;
+  completed_session_count: number | string | null;
+  postponed_session_count: number | string | null;
+  cancelled_session_count: number | string | null;
+  next_session_id: string | null;
+  next_session_number: number | string | null;
+  next_session_title: string | null;
+  next_session_date: string | null;
+  next_session_time: string | null;
+  next_session_artist_member_id: string | null;
+  next_session_artist_name: string | null;
 };
 
 type UserEditState = {
@@ -105,6 +154,7 @@ function oldRoleToSaasRole(role: UserRole): "admin" | "designer" | "artist" {
 
 function statusToOldStatus(status: AdminPanelTicketRow["status"]) {
   if (status === "bekliyor") return "beklemede";
+  if (status === "devam_ediyor") return "devam_ediyor";
   if (status === "yapildi") return "yapildi";
   if (status === "iptal") return "iptal";
   return "beklemede";
@@ -204,7 +254,7 @@ export default function AdminPanelPage() {
     setUserEdits(editMap);
 
     const { data: adminTicketData, error: ticketError } = await supabase.rpc(
-      "get_admin_panel_tickets",
+      "get_session_aware_ticket_overview",
       {
         target_studio_id: currentStudio.studio_id,
       }
@@ -234,6 +284,27 @@ export default function AdminPanelPage() {
       },
       ticket_payments: ticket.payments || [],
       ticket_refreshes: ticket.refreshes || [],
+      ticket_sessions: (ticket.sessions || []).map((session) => ({
+        ...session,
+        session_number: Number(session.session_number || 0),
+        planned_amount: Number(session.planned_amount || 0),
+        paid_amount: Number(session.paid_amount || 0),
+      })),
+      total_session_count: Number(ticket.total_session_count || 0),
+      planned_session_count: Number(ticket.planned_session_count || 0),
+      completed_session_count: Number(ticket.completed_session_count || 0),
+      postponed_session_count: Number(ticket.postponed_session_count || 0),
+      cancelled_session_count: Number(ticket.cancelled_session_count || 0),
+      next_session_id: ticket.next_session_id || null,
+      next_session_number: ticket.next_session_number
+        ? Number(ticket.next_session_number)
+        : null,
+      next_session_title: ticket.next_session_title || null,
+      next_session_date: ticket.next_session_date || null,
+      next_session_time: ticket.next_session_time || null,
+      next_session_artist_member_id:
+        ticket.next_session_artist_member_id || null,
+      next_session_artist_name: ticket.next_session_artist_name || null,
     }));
 
     setTickets(cleanTickets);
@@ -256,6 +327,10 @@ export default function AdminPanelPage() {
 
   function getRefreshler(ticket: Ticket) {
     return ticket.ticket_refreshes || [];
+  }
+
+  function getSessions(ticket: Ticket) {
+    return ticket.ticket_sessions || [];
   }
 
   function getOdemeYontemi(payment: Payment): OdemeYontemi {
@@ -309,6 +384,7 @@ export default function AdminPanelPage() {
   function durumEtiketi(durum: string) {
     if (durum === "randevu") return "Randevu";
     if (durum === "beklemede") return "Beklemede";
+    if (durum === "devam_ediyor") return "Devam Ediyor";
     if (durum === "yapildi") return "Yapıldı";
     if (durum === "iptal") return "İptal";
     return durum;
@@ -531,7 +607,7 @@ export default function AdminPanelPage() {
 
     const confirmed = window.confirm(
       "Bu bileti tamamen silmek istediğine emin misin?\n\n" +
-        "Bilete bağlı ödeme, refresh ve fiyat değişikliği kayıtları da silinecek. " +
+        "Bilete bağlı seans, ödeme, refresh ve fiyat değişikliği kayıtları da silinecek. " +
         "Bu işlem geri alınamaz."
     );
 
@@ -582,6 +658,10 @@ export default function AdminPanelPage() {
     return ticket.durum === "randevu" || ticket.durum === "beklemede";
   });
 
+  const devamEdenIsler = filtrelenmisTickets.filter(
+    (ticket) => ticket.durum === "devam_ediyor"
+  );
+
   const iptalIsler = filtrelenmisTickets.filter(
     (ticket) => ticket.durum === "iptal"
   );
@@ -615,6 +695,33 @@ export default function AdminPanelPage() {
   }, 0);
 
   const toplamKalan = toplamUcret - toplamAlinanGenel;
+
+  const filtrelenmisSessions = useMemo(() => {
+    return filtrelenmisTickets.flatMap((ticket) =>
+      getSessions(ticket).map((session) => ({ ticket, session }))
+    );
+  }, [filtrelenmisTickets]);
+
+  const toplamSeans = filtrelenmisSessions.length;
+  const planlananSeans = filtrelenmisSessions.filter(
+    ({ session }) => session.status === "planned"
+  ).length;
+  const tamamlananSeans = filtrelenmisSessions.filter(
+    ({ session }) => session.status === "completed"
+  ).length;
+  const ertelenenSeans = filtrelenmisSessions.filter(
+    ({ session }) => session.status === "postponed"
+  ).length;
+  const iptalSeans = filtrelenmisSessions.filter(
+    ({ session }) => session.status === "cancelled"
+  ).length;
+  const bugunkuSeans = filtrelenmisSessions.filter(({ session }) => {
+    const today = new Date();
+    const todayKey = `${today.getFullYear()}-${String(
+      today.getMonth() + 1
+    ).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    return session.appointment_date?.slice(0, 10) === todayKey;
+  }).length;
 
   const tasarimciOzetleri = useMemo(() => {
     return tasarimcilar.map((tasarimci) => {
@@ -661,32 +768,41 @@ export default function AdminPanelPage() {
 
   const dovmeciOzetleri = useMemo(() => {
     return dovmeciler.map((dovmeci) => {
-      const dovmeciTickets = filtrelenmisTickets.filter((ticket) => {
-        return ticket.dovmeci_id === dovmeci.id;
-      });
+      const personSessions = filtrelenmisSessions.filter(
+        ({ session }) => session.artist_member_id === dovmeci.id
+      );
 
-      const yapilanDovmeciIsleri = dovmeciTickets.filter((ticket) => {
-        return ticket.durum === "yapildi";
-      });
+      const uniqueTicketIds = new Set(
+        personSessions.map(({ ticket }) => ticket.id)
+      );
 
-      const ucret = yapilanDovmeciIsleri.reduce((total, ticket) => {
-        return total + Number(getFinance(ticket)?.toplam_ucret || 0);
-      }, 0);
+      const completedSessions = personSessions.filter(
+        ({ session }) => session.status === "completed"
+      );
 
       return {
         id: dovmeci.id,
         full_name: dovmeci.full_name,
-        biletSayisi: dovmeciTickets.length,
-        yapilan: yapilanDovmeciIsleri.length,
-        bekleyen: dovmeciTickets.filter((ticket) => {
-          return ticket.durum === "randevu" || ticket.durum === "beklemede";
-        }).length,
-        refresh: dovmeciTickets.filter((ticket) => biletRefreshMi(ticket))
-          .length,
-        ucret,
+        biletSayisi: uniqueTicketIds.size,
+        seansSayisi: personSessions.length,
+        yapilan: completedSessions.length,
+        bekleyen: personSessions.filter(
+          ({ session }) => session.status === "planned"
+        ).length,
+        ertelenen: personSessions.filter(
+          ({ session }) => session.status === "postponed"
+        ).length,
+        iptal: personSessions.filter(
+          ({ session }) => session.status === "cancelled"
+        ).length,
+        ucret: completedSessions.reduce(
+          (total, { session }) =>
+            total + Number(session.planned_amount || 0),
+          0
+        ),
       };
     });
-  }, [dovmeciler, filtrelenmisTickets]);
+  }, [dovmeciler, filtrelenmisSessions]);
 
   const sonBiletler = useMemo(() => {
     return [...filtrelenmisTickets]
@@ -903,6 +1019,51 @@ export default function AdminPanelPage() {
                 <p className="text-lg md:text-2xl font-bold mt-2">
                   {formatPrice(toplamAlinanGenel)}
                 </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="mb-8">
+            <div className="mb-4 flex flex-col gap-1 md:flex-row md:items-end md:justify-between">
+              <div>
+                <h2 className="text-xl md:text-2xl font-black">Seans Operasyonu</h2>
+                <p className="mt-1 text-sm text-zinc-500">
+                  Çok seanslı işlerin günlük ve genel ilerlemesi.
+                </p>
+              </div>
+              <p className="text-xs text-zinc-500">
+                Ciro ana bilet üzerinden bir kez hesaplanır.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">Toplam Seans</p>
+                <p className="mt-2 text-2xl font-bold">{toplamSeans}</p>
+              </div>
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">Bugünkü Seans</p>
+                <p className="mt-2 text-2xl font-bold">{bugunkuSeans}</p>
+              </div>
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">Planlandı</p>
+                <p className="mt-2 text-2xl font-bold text-yellow-200">{planlananSeans}</p>
+              </div>
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">Tamamlandı</p>
+                <p className="mt-2 text-2xl font-bold text-emerald-200">{tamamlananSeans}</p>
+              </div>
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">Ertelendi</p>
+                <p className="mt-2 text-2xl font-bold text-orange-200">{ertelenenSeans}</p>
+              </div>
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">İptal Seans</p>
+                <p className="mt-2 text-2xl font-bold text-red-200">{iptalSeans}</p>
+              </div>
+              <div className="rounded-2xl elegant-card p-4 md:p-5">
+                <p className="text-zinc-400 text-xs md:text-sm">Devam Eden İş</p>
+                <p className="mt-2 text-2xl font-bold text-sky-200">{devamEdenIsler.length}</p>
               </div>
             </div>
           </section>
@@ -1290,32 +1451,34 @@ export default function AdminPanelPage() {
                   >
                     <h3 className="font-bold text-lg">{item.full_name}</h3>
 
-                    <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mt-4">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
                       <div className="rounded-2xl elegant-card p-3">
                         <p className="text-zinc-500 text-xs">İş</p>
                         <p className="font-bold mt-1">{item.biletSayisi}</p>
                       </div>
-
                       <div className="rounded-2xl elegant-card p-3">
-                        <p className="text-zinc-500 text-xs">Yapılan</p>
+                        <p className="text-zinc-500 text-xs">Seans</p>
+                        <p className="font-bold mt-1">{item.seansSayisi}</p>
+                      </div>
+                      <div className="rounded-2xl elegant-card p-3">
+                        <p className="text-zinc-500 text-xs">Tamamlanan</p>
                         <p className="font-bold mt-1">{item.yapilan}</p>
                       </div>
-
                       <div className="rounded-2xl elegant-card p-3">
-                        <p className="text-zinc-500 text-xs">Bekleyen</p>
+                        <p className="text-zinc-500 text-xs">Planlanan</p>
                         <p className="font-bold mt-1">{item.bekleyen}</p>
                       </div>
-
                       <div className="rounded-2xl elegant-card p-3">
-                        <p className="text-zinc-500 text-xs">Refresh</p>
-                        <p className="font-bold mt-1">{item.refresh}</p>
+                        <p className="text-zinc-500 text-xs">Ertelenen</p>
+                        <p className="font-bold mt-1">{item.ertelenen}</p>
                       </div>
-
-                      <div className="rounded-2xl elegant-card p-3 col-span-2 md:col-span-1">
-                        <p className="text-zinc-500 text-xs">Ciro</p>
-                        <p className="font-bold mt-1">
-                          {formatPrice(item.ucret)}
-                        </p>
+                      <div className="rounded-2xl elegant-card p-3">
+                        <p className="text-zinc-500 text-xs">İptal</p>
+                        <p className="font-bold mt-1">{item.iptal}</p>
+                      </div>
+                      <div className="rounded-2xl elegant-card p-3 col-span-2">
+                        <p className="text-zinc-500 text-xs">Tamamlanan Seans Tutarı</p>
+                        <p className="font-bold mt-1">{formatPrice(item.ucret)}</p>
                       </div>
                     </div>
                   </div>
@@ -1360,7 +1523,13 @@ export default function AdminPanelPage() {
                           </span>
 
                           <span className="rounded-full bg-zinc-800 px-3 py-1 text-xs text-zinc-300">
-                            {formatDate(ticket.randevu_tarihi)}
+                            {ticket.next_session_date
+                              ? `Sonraki: ${formatDate(ticket.next_session_date)}`
+                              : "Aktif seans yok"}
+                          </span>
+
+                          <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs text-sky-200">
+                            Seans: {ticket.completed_session_count}/{ticket.total_session_count}
                           </span>
 
                           {biletRefreshMi(ticket) && (

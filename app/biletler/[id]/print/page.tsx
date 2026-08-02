@@ -30,6 +30,29 @@ type StudioSettings = {
 
 type TicketRow = Record<string, any>;
 
+type TicketSession = {
+  id: string;
+  ticket_id: string;
+  session_number: number;
+  session_title: string;
+  appointment_date: string;
+  appointment_time: string | null;
+  artist_member_id: string | null;
+  artist_name: string | null;
+  status: "planned" | "completed" | "postponed" | "cancelled";
+  planned_amount: number;
+  paid_amount: number;
+  notes: string | null;
+};
+
+type TicketPayment = {
+  id: string;
+  odeme_tarihi: string;
+  odeme_tutari: number;
+  odeme_yontemi: "nakit" | "kart" | null;
+  session_id?: string | null;
+};
+
 function addCacheBuster(url: string) {
   const separator = url.includes("?") ? "&" : "?";
   return `${url}${separator}v=${Date.now()}`;
@@ -164,6 +187,7 @@ function normalizeSource(value: string | null | undefined) {
 
 function normalizeStatus(value: string | null | undefined) {
   if (value === "yapildi") return "Yapıldı";
+  if (value === "devam_ediyor") return "Devam Ediyor";
   if (value === "iptal") return "İptal";
   return "Bekliyor";
 }
@@ -253,27 +277,32 @@ export default function TicketPrintPage() {
       return;
     }
 
-    const { data: ticketData, error: ticketError } = await supabase
-  .from("tickets")
-  .select("*")
-  .eq("id", ticketId)
-  .eq("studio_id", studio.studio_id)
-  .maybeSingle();
+    const { data: ticketData, error: ticketError } = await supabase.rpc(
+      "get_session_aware_ticket_detail",
+      {
+        target_studio_id: studio.studio_id,
+        target_ticket_id: ticketId,
+      }
+    );
 
-if (ticketError) {
-  setErrorMessage(ticketError.message);
-  setLoading(false);
-  return;
-}
+    if (ticketError) {
+      setErrorMessage(ticketError.message);
+      setLoading(false);
+      return;
+    }
 
-if (!ticketData) {
-  setErrorMessage("Bilet bulunamadı.");
-  setLoading(false);
-  return;
-}
+    const loadedTicket = Array.isArray(ticketData)
+      ? ticketData[0] || null
+      : ticketData || null;
 
-setTicket(ticketData);
-setLoading(false);
+    if (!loadedTicket) {
+      setErrorMessage("Bilet bulunamadı.");
+      setLoading(false);
+      return;
+    }
+
+    setTicket(loadedTicket as TicketRow);
+    setLoading(false);
   }
 
   const designerName = useMemo(() => {
@@ -296,6 +325,15 @@ setLoading(false);
   }, [ticket, staff]);
 
   const artistName = useMemo(() => {
+    const nextSessionArtist = getValue(ticket, [
+      "next_session_artist_name",
+      "artist_name",
+      "dovmeci_name",
+      "artist_full_name",
+    ]);
+
+    if (nextSessionArtist) return String(nextSessionArtist);
+
     const artistId = getValue(ticket, ["artist_member_id", "artist_id"]) || null;
 
     const directName = getValue(ticket, [
@@ -336,6 +374,7 @@ setLoading(false);
     ]);
 
     const appointmentDate = getText(ticket, [
+      "next_session_date",
       "appointment_date",
       "tattoo_date",
       "ticket_date",
@@ -345,6 +384,7 @@ setLoading(false);
     ]);
 
     const appointmentTime = getText(ticket, [
+      "next_session_time",
       "appointment_time",
       "tattoo_time",
       "time",
@@ -358,13 +398,14 @@ setLoading(false);
       "toplam_fiyat",
     ]);
 
-    const paidTotal = getNumber(ticket, [
-      "paid_total",
-      "deposit",
-      "kapora",
-      "payment_total",
-      "odenen",
-    ]);
+    const payments = (Array.isArray(ticket?.payments)
+      ? ticket?.payments
+      : []) as TicketPayment[];
+
+    const paidTotal = payments.reduce(
+      (total, payment) => total + Number(payment.odeme_tutari || 0),
+      0
+    );
 
     const remainingTotal =
       getValue(ticket, ["remaining_total", "rest", "kalan"]) !== null
@@ -381,9 +422,22 @@ setLoading(false);
 
     const ticketCode = getText(
       ticket,
-      ["ticket_code", "code", "reservation_code", "id"],
+      ["ticket_no", "ticket_code", "code", "reservation_code", "ticket_id", "id"],
       "-"
     );
+
+    const sessions = (Array.isArray(ticket?.sessions)
+      ? ticket?.sessions
+      : []) as TicketSession[];
+
+    const normalizedSessions = sessions
+      .map((session) => ({
+        ...session,
+        session_number: Number(session.session_number || 0),
+        planned_amount: Number(session.planned_amount || 0),
+        paid_amount: Number(session.paid_amount || 0),
+      }))
+      .sort((a, b) => a.session_number - b.session_number);
 
     return {
       customerName,
@@ -397,6 +451,15 @@ setLoading(false);
       source,
       status,
       ticketCode,
+      sessions: normalizedSessions,
+      totalSessionCount: Number(
+        getValue(ticket, ["total_session_count"]) || normalizedSessions.length
+      ),
+      completedSessionCount: Number(
+        getValue(ticket, ["completed_session_count"]) || 0
+      ),
+      nextSessionNumber: getNumber(ticket, ["next_session_number"]),
+      nextSessionTitle: getText(ticket, ["next_session_title"], "-"),
     };
   }, [ticket]);
 
@@ -567,9 +630,12 @@ setLoading(false);
               </div>
 
               <div className="mt-7 text-[11px] font-black leading-5">
-                Tarih
+                Sonraki Seans
                 <br />
                 {formatDate(printData.appointmentDate)}
+                {printData.nextSessionNumber > 0
+                  ? ` / S${printData.nextSessionNumber}`
+                  : ""}
               </div>
 
               <div className="mt-7 text-[11px] font-black leading-5">
@@ -634,13 +700,65 @@ setLoading(false);
     </div>
 
     <div className="grid grid-cols-[105px_1fr]">
+      <span>Seans:</span>
+      <span>
+        {printData.completedSessionCount}/{printData.totalSessionCount} tamamlandı
+      </span>
+    </div>
+
+    <div className="grid grid-cols-[105px_1fr]">
       <span>Kaynak:</span>
       <span>{printData.source}</span>
     </div>
   </div>
 </section>
 
-          <section className="absolute left-[40px] right-[40px] top-[750px] z-10 text-[9.4px] font-semibold leading-[14.5px] text-black">
+          <section className="absolute left-[40px] right-[40px] top-[535px] z-10">
+            <div className="flex items-center justify-between border-b border-black pb-2">
+              <h2 className="text-[12px] font-black tracking-wide">SEANS PLANI</h2>
+              <p className="text-[9px] font-bold">
+                {printData.completedSessionCount}/{printData.totalSessionCount} tamamlandı
+              </p>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2">
+              {printData.sessions.slice(0, 6).map((session) => (
+                <div
+                  key={session.id}
+                  className="grid grid-cols-[28px_1fr] border-b border-neutral-300 pb-1 text-[8.5px] leading-[12px]"
+                >
+                  <span className="font-black">S{session.session_number}</span>
+                  <div>
+                    <p className="font-black">
+                      {session.session_title || `${session.session_number}. Seans`}
+                    </p>
+                    <p>
+                      {formatShortDate(session.appointment_date)} / {session.appointment_time?.slice(0, 5) || "-"}
+                    </p>
+                    <p>
+                      {session.artist_name || "Dövmeci atanmadı"} · {
+                        session.status === "completed"
+                          ? "Tamamlandı"
+                          : session.status === "postponed"
+                          ? "Ertelendi"
+                          : session.status === "cancelled"
+                          ? "İptal"
+                          : "Planlandı"
+                      }
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {printData.sessions.length > 6 ? (
+              <p className="mt-2 text-right text-[8px] font-bold">
+                +{printData.sessions.length - 6} seans daha
+              </p>
+            ) : null}
+          </section>
+
+          <section className="absolute left-[40px] right-[40px] top-[735px] z-10 text-[9.1px] font-semibold leading-[14px] text-black">
             <p>
               <strong>1. Eser;</strong> yaptıran; deri ve dermatit enfeksiyonları,
               diyabet, ateş ve ağır somatik hastalıklar, akne veya deri
@@ -667,7 +785,7 @@ setLoading(false);
             </p>
           </section>
 
-          <section className="absolute right-[70px] top-[945px] z-10">
+          <section className="absolute right-[70px] top-[965px] z-10">
   <div className="w-[180px] text-center">
     <div className="text-[13px] font-black">İMZA</div>
     <div className="mt-[105px] border-b border-black" />

@@ -10,20 +10,33 @@ import {
   type CurrentStudio,
 } from "../../lib/saas/studio";
 
-type ReminderTicket = {
+type SessionStatus = "planned" | "postponed";
+type SessionStatusFilter = "all" | SessionStatus;
+
+type ReminderSession = {
+  session_id: string;
   ticket_id: string;
   ticket_no: string;
+  studio_id: string;
+  session_number: number;
+  session_title: string;
+  session_date: string;
+  session_time: string | null;
+  session_status: SessionStatus;
   customer_name: string;
   customer_phone: string | null;
-  tattoo_date: string;
-  appointment_time: string | null;
-  status: string;
+  artist_member_id: string | null;
   artist_name: string | null;
+  designer_member_id: string | null;
   designer_name: string | null;
 };
 
+type ReminderSessionRow = Omit<ReminderSession, "session_number"> & {
+  session_number: number | string;
+};
+
 const DEFAULT_TEMPLATE =
-  "Merhaba {musteri}, {tarih} tarihinde saat {saat} için {studyo} dövme randevunuzu hatırlatmak isteriz. Randevunuzu teyit eder misiniz?";
+  "Merhaba {musteri}, {studyo} stüdyosundaki dövme çalışmanızın {seans_no}. seansı ({seans_adi}) {tarih} tarihinde saat {saat} için planlanmıştır. Randevunuzu teyit eder misiniz?";
 
 function getTodayForInput() {
   const now = new Date();
@@ -72,18 +85,34 @@ function normalizeWhatsAppPhone(rawPhone?: string | null) {
   return digits;
 }
 
+function sessionStatusLabel(status: SessionStatus) {
+  return status === "postponed" ? "Ertelendi" : "Planlandı";
+}
+
+function sessionStatusClass(status: SessionStatus) {
+  if (status === "postponed") {
+    return "border-orange-500/30 bg-orange-500/10 text-orange-200";
+  }
+
+  return "border-yellow-400/30 bg-yellow-400/10 text-yellow-200";
+}
+
 function fillTemplate(
   template: string,
-  ticket: ReminderTicket,
+  session: ReminderSession,
   studioName: string
 ) {
   const replacements: Record<string, string> = {
-    "{musteri}": ticket.customer_name || "Değerli müşterimiz",
-    "{tarih}": formatDate(ticket.tattoo_date),
-    "{saat}": formatTime(ticket.appointment_time),
+    "{musteri}": session.customer_name || "Değerli müşterimiz",
+    "{tarih}": formatDate(session.session_date),
+    "{saat}": formatTime(session.session_time),
     "{studyo}": studioName,
-    "{dovmeci}": ticket.artist_name || "sanatçımız",
-    "{bilet_no}": ticket.ticket_no || "-",
+    "{dovmeci}": session.artist_name || "sanatçımız",
+    "{bilet_no}": session.ticket_no || "-",
+    "{seans_no}": String(session.session_number || "-"),
+    "{seans_adi}":
+      session.session_title || `${session.session_number}. Seans`,
+    "{seans_durumu}": sessionStatusLabel(session.session_status),
   };
 
   return Object.entries(replacements).reduce(
@@ -94,14 +123,14 @@ function fillTemplate(
 }
 
 function getWhatsAppUrl(
-  ticket: ReminderTicket,
+  session: ReminderSession,
   template: string,
   studioName: string
 ) {
-  const phone = normalizeWhatsAppPhone(ticket.customer_phone);
+  const phone = normalizeWhatsAppPhone(session.customer_phone);
   if (!phone) return "";
 
-  const message = fillTemplate(template, ticket, studioName);
+  const message = fillTemplate(template, session, studioName);
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
 }
 
@@ -115,15 +144,19 @@ export default function WhatsAppHatirlatmaPage() {
 
   const [studio, setStudio] = useState<CurrentStudio | null>(null);
   const [addonEnabled, setAddonEnabled] = useState<boolean | null>(null);
-  const [tickets, setTickets] = useState<ReminderTicket[]>([]);
+  const [sessions, setSessions] = useState<ReminderSession[]>([]);
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState(addDaysToInputDate(today, 7));
+  const [statusFilter, setStatusFilter] =
+    useState<SessionStatusFilter>("all");
   const [searchText, setSearchText] = useState("");
-  const [messageTemplate, setMessageTemplate] = useState(DEFAULT_TEMPLATE);
+  const [messageTemplate, setMessageTemplate] =
+    useState(DEFAULT_TEMPLATE);
   const [loading, setLoading] = useState(true);
   const [listLoading, setListLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [copiedTicketId, setCopiedTicketId] = useState<string | null>(null);
+  const [copiedSessionId, setCopiedSessionId] =
+    useState<string | null>(null);
 
   useEffect(() => {
     loadPage();
@@ -150,7 +183,10 @@ export default function WhatsAppHatirlatmaPage() {
       return;
     }
 
-    if (currentStudio.role !== "owner" && currentStudio.role !== "admin") {
+    if (
+      currentStudio.role !== "owner" &&
+      currentStudio.role !== "admin"
+    ) {
       router.replace(getPanelPathByRole(currentStudio.role));
       return;
     }
@@ -172,18 +208,18 @@ export default function WhatsAppHatirlatmaPage() {
     const isEnabled = Boolean(addonData);
     setAddonEnabled(isEnabled);
 
-    if (isEnabled) await loadReminderTickets();
+    if (isEnabled) await loadReminderSessions();
 
     setLoading(false);
   }
 
-  async function loadReminderTickets() {
+  async function loadReminderSessions() {
     setListLoading(true);
     setErrorMessage("");
 
     const supabase = createClient();
     const { data, error } = await supabase.rpc(
-      "get_whatsapp_reminder_tickets",
+      "get_whatsapp_reminder_sessions",
       {
         p_start_date: startDate,
         p_end_date: endDate,
@@ -191,27 +227,35 @@ export default function WhatsAppHatirlatmaPage() {
     );
 
     if (error) {
-      setTickets([]);
+      setSessions([]);
       setErrorMessage(error.message);
       setListLoading(false);
       return;
     }
 
-    const cleanTickets = ((data || []) as ReminderTicket[])
-      .map((ticket) => ({
-        ...ticket,
-        customer_name: ticket.customer_name || "Müşteri",
-        customer_phone: ticket.customer_phone || null,
-        artist_name: ticket.artist_name || null,
-        designer_name: ticket.designer_name || null,
+    const cleanSessions = ((data || []) as ReminderSessionRow[])
+      .map((session) => ({
+        ...session,
+        session_number: Number(session.session_number || 0),
+        session_title:
+          session.session_title ||
+          `${Number(session.session_number || 0)}. Seans`,
+        customer_name: session.customer_name || "Müşteri",
+        customer_phone: session.customer_phone || null,
+        artist_name: session.artist_name || null,
+        designer_name: session.designer_name || null,
       }))
-      .sort((firstTicket, secondTicket) => {
-        const firstDate = `${firstTicket.tattoo_date} ${firstTicket.appointment_time || ""}`;
-        const secondDate = `${secondTicket.tattoo_date} ${secondTicket.appointment_time || ""}`;
+      .sort((firstSession, secondSession) => {
+        const firstDate = `${firstSession.session_date} ${
+          firstSession.session_time || ""
+        }`;
+        const secondDate = `${secondSession.session_date} ${
+          secondSession.session_time || ""
+        }`;
         return firstDate.localeCompare(secondDate);
       });
 
-    setTickets(cleanTickets);
+    setSessions(cleanSessions);
     setListLoading(false);
   }
 
@@ -221,17 +265,17 @@ export default function WhatsAppHatirlatmaPage() {
     setEndDate(addDaysToInputDate(presetStart, dayCount));
   }
 
-  async function handleCopyMessage(ticket: ReminderTicket) {
+  async function handleCopyMessage(session: ReminderSession) {
     const studioName = studio?.studio_name || "Stüdyomuz";
-    const message = fillTemplate(messageTemplate, ticket, studioName);
+    const message = fillTemplate(messageTemplate, session, studioName);
 
     try {
       await navigator.clipboard.writeText(message);
-      setCopiedTicketId(ticket.ticket_id);
+      setCopiedSessionId(session.session_id);
 
       window.setTimeout(() => {
-        setCopiedTicketId((current) =>
-          current === ticket.ticket_id ? null : current
+        setCopiedSessionId((current) =>
+          current === session.session_id ? null : current
         );
       }, 1800);
     } catch {
@@ -239,17 +283,26 @@ export default function WhatsAppHatirlatmaPage() {
     }
   }
 
-  const filteredTickets = useMemo(() => {
+  const filteredSessions = useMemo(() => {
     const cleanSearch = searchText.trim().toLocaleLowerCase("tr-TR");
-    if (!cleanSearch) return tickets;
 
-    return tickets.filter((ticket) => {
+    return sessions.filter((session) => {
+      const matchesStatus =
+        statusFilter === "all" ||
+        session.session_status === statusFilter;
+
+      if (!matchesStatus) return false;
+      if (!cleanSearch) return true;
+
       const searchableText = [
-        ticket.customer_name,
-        ticket.customer_phone,
-        ticket.ticket_no,
-        ticket.artist_name,
-        ticket.designer_name,
+        session.customer_name,
+        session.customer_phone,
+        session.ticket_no,
+        session.artist_name,
+        session.designer_name,
+        session.session_number,
+        session.session_title,
+        sessionStatusLabel(session.session_status),
       ]
         .filter(Boolean)
         .join(" ")
@@ -257,34 +310,40 @@ export default function WhatsAppHatirlatmaPage() {
 
       return searchableText.includes(cleanSearch);
     });
-  }, [tickets, searchText]);
+  }, [sessions, searchText, statusFilter]);
 
   const summary = useMemo(() => {
     const todayValue = getTodayForInput();
     const tomorrowValue = addDaysToInputDate(todayValue, 1);
 
     return {
-      totalCount: tickets.length,
-      todayCount: tickets.filter((ticket) =>
-        isSameInputDate(ticket.tattoo_date, todayValue)
+      totalCount: sessions.length,
+      todayCount: sessions.filter((session) =>
+        isSameInputDate(session.session_date, todayValue)
       ).length,
-      tomorrowCount: tickets.filter((ticket) =>
-        isSameInputDate(ticket.tattoo_date, tomorrowValue)
+      tomorrowCount: sessions.filter((session) =>
+        isSameInputDate(session.session_date, tomorrowValue)
       ).length,
-      phoneReadyCount: tickets.filter(
-        (ticket) => normalizeWhatsAppPhone(ticket.customer_phone) !== ""
+      postponedCount: sessions.filter(
+        (session) => session.session_status === "postponed"
+      ).length,
+      phoneReadyCount: sessions.filter(
+        (session) =>
+          normalizeWhatsAppPhone(session.customer_phone) !== ""
       ).length,
     };
-  }, [tickets]);
+  }, [sessions]);
 
   if (loading) {
     return (
       <main className="min-h-screen elegant-page p-4 text-white md:p-6">
         <div className="mx-auto max-w-7xl">
           <div className="rounded-[2rem] elegant-card p-6">
-            <h1 className="text-2xl font-black">WhatsApp Hatırlatma yükleniyor...</h1>
+            <h1 className="text-2xl font-black">
+              WhatsApp Hatırlatma yükleniyor...
+            </h1>
             <p className="mt-2 text-sm text-zinc-400">
-              Eklenti lisansı ve yaklaşan randevular kontrol ediliyor.
+              Eklenti lisansı ve yaklaşan seanslar kontrol ediliyor.
             </p>
           </div>
         </div>
@@ -300,25 +359,22 @@ export default function WhatsAppHatirlatmaPage() {
             <div className="flex h-16 w-16 items-center justify-center rounded-3xl border border-yellow-400/30 bg-yellow-400/10 text-3xl">
               🔒
             </div>
-
             <p className="mt-6 inline-flex rounded-full elegant-badge-gold px-3 py-1 text-xs font-semibold">
               Ücretli Eklenti
             </p>
-
             <h1 className="mt-4 text-3xl font-black md:text-4xl">
               WhatsApp Hatırlatma
             </h1>
-
             <p className="mt-4 max-w-2xl text-sm leading-7 text-zinc-400 md:text-base">
-              Yaklaşan randevuları tek ekranda gör, müşteriye özel hatırlatma mesajını hazırla ve tek tıkla WhatsApp üzerinden gönder.
+              Yaklaşan dövme seanslarını tek ekranda gör, müşteriye özel
+              hatırlatma mesajını hazırla ve tek tıkla WhatsApp üzerinden
+              gönder.
             </p>
-
             {errorMessage ? (
               <div className="mt-5 rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200">
                 {errorMessage}
               </div>
             ) : null}
-
             <Link
               href="/eklentiler"
               className="mt-7 inline-flex rounded-2xl elegant-button-gold px-6 py-4 font-black"
@@ -340,17 +396,16 @@ export default function WhatsAppHatirlatmaPage() {
           <p className="inline-flex rounded-full elegant-badge-gold px-3 py-1 text-xs font-semibold">
             Premium Eklenti
           </p>
-
           <h1 className="mt-4 text-3xl font-black md:text-4xl">
-            WhatsApp Randevu Hatırlatma
+            WhatsApp Seans Hatırlatma
           </h1>
-
           <p className="mt-3 max-w-3xl text-sm leading-6 text-zinc-400 md:text-base">
-            Yaklaşan randevuları listele, müşteriye özel mesajı hazırla ve WhatsApp&apos;ta tek tıkla aç.
+            Yaklaşan planlanmış ve ertelenmiş dövme seanslarını listele,
+            müşteriye özel mesajı hazırla ve WhatsApp&apos;ta tek tıkla aç.
           </p>
-
           <p className="mt-2 text-xs text-zinc-500">
-            Bu sürüm mesajı otomatik göndermez. Gönderim senin onayınla WhatsApp ekranından yapılır ve ek API maliyeti oluşturmaz.
+            Tamamlanan ve iptal edilen seanslar hatırlatma listesine alınmaz.
+            Bu sürüm mesajı otomatik göndermez.
           </p>
         </header>
 
@@ -361,41 +416,52 @@ export default function WhatsAppHatirlatmaPage() {
           </div>
         ) : null}
 
-        <section className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
-          <SummaryCard title="Toplam Randevu" value={summary.totalCount} />
+        <section className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5 md:gap-4">
+          <SummaryCard title="Toplam Seans" value={summary.totalCount} />
           <SummaryCard title="Bugün" value={summary.todayCount} />
           <SummaryCard title="Yarın" value={summary.tomorrowCount} />
-          <SummaryCard title="WhatsApp Hazır" value={summary.phoneReadyCount} />
+          <SummaryCard title="Ertelendi" value={summary.postponedCount} />
+          <SummaryCard
+            title="WhatsApp Hazır"
+            value={summary.phoneReadyCount}
+          />
         </section>
 
         <section className="mb-6 rounded-[2rem] elegant-card p-4 md:p-6">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <h2 className="text-xl font-black md:text-2xl">Randevu Aralığı</h2>
+              <h2 className="text-xl font-black md:text-2xl">
+                Seans Aralığı
+              </h2>
               <p className="mt-1 text-sm text-zinc-500">
                 En fazla 62 günlük tarih aralığı kullanılabilir.
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2">
-              {[["Bugün", 0], ["Bugün + Yarın", 1], ["7 Gün", 7], ["30 Gün", 30]].map(
-                ([label, days]) => (
-                  <button
-                    key={String(label)}
-                    type="button"
-                    onClick={() => applyPreset(Number(days))}
-                    className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold text-zinc-300 hover:bg-white/10"
-                  >
-                    {label}
-                  </button>
-                )
-              )}
+              {[
+                ["Bugün", 0],
+                ["Bugün + Yarın", 1],
+                ["7 Gün", 7],
+                ["30 Gün", 30],
+              ].map(([label, days]) => (
+                <button
+                  key={String(label)}
+                  type="button"
+                  onClick={() => applyPreset(Number(days))}
+                  className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold text-zinc-300 hover:bg-white/10"
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
 
           <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label className="mb-2 block text-sm text-zinc-400">Başlangıç Tarihi</label>
+              <label className="mb-2 block text-sm text-zinc-400">
+                Başlangıç Tarihi
+              </label>
               <input
                 type="date"
                 value={startDate}
@@ -405,7 +471,9 @@ export default function WhatsAppHatirlatmaPage() {
             </div>
 
             <div>
-              <label className="mb-2 block text-sm text-zinc-400">Bitiş Tarihi</label>
+              <label className="mb-2 block text-sm text-zinc-400">
+                Bitiş Tarihi
+              </label>
               <input
                 type="date"
                 value={endDate}
@@ -417,22 +485,26 @@ export default function WhatsAppHatirlatmaPage() {
             <div className="flex items-end">
               <button
                 type="button"
-                onClick={loadReminderTickets}
+                onClick={loadReminderSessions}
                 disabled={listLoading}
                 className="w-full rounded-2xl elegant-button-gold px-4 py-4 font-black disabled:opacity-50"
               >
-                {listLoading ? "Randevular Getiriliyor..." : "Randevuları Getir"}
+                {listLoading
+                  ? "Seanslar Getiriliyor..."
+                  : "Seansları Getir"}
               </button>
             </div>
           </div>
         </section>
 
         <section className="mb-6 rounded-[2rem] elegant-card p-4 md:p-6">
-          <h2 className="text-xl font-black md:text-2xl">Mesaj Şablonu</h2>
-
-          <p className="mt-2 text-sm text-zinc-500">
+          <h2 className="text-xl font-black md:text-2xl">
+            Mesaj Şablonu
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-zinc-500">
             Kullanılabilir alanlar: {"{musteri}"}, {"{tarih}"}, {"{saat}"},{" "}
-            {"{studyo}"}, {"{dovmeci}"}, {"{bilet_no}"}
+            {"{studyo}"}, {"{dovmeci}"}, {"{bilet_no}"}, {"{seans_no}"},{" "}
+            {"{seans_adi}"}, {"{seans_durumu}"}
           </p>
 
           <textarea
@@ -454,76 +526,138 @@ export default function WhatsAppHatirlatmaPage() {
         <section className="mb-5">
           <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
             <div>
-              <h2 className="text-2xl font-black">Yaklaşan Randevular</h2>
+              <h2 className="text-2xl font-black">Yaklaşan Seanslar</h2>
               <p className="mt-1 text-sm text-zinc-500">
-                {filteredTickets.length} kayıt gösteriliyor.
+                {filteredSessions.length} kayıt gösteriliyor.
               </p>
             </div>
 
-            <div className="w-full md:max-w-sm">
-              <label className="mb-2 block text-sm text-zinc-400">Randevu Ara</label>
-              <input
-                value={searchText}
-                onChange={(event) => setSearchText(event.target.value)}
-                placeholder="Müşteri, telefon, bilet veya dövmeci..."
-                className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
-              />
+            <div className="grid w-full gap-3 md:max-w-2xl md:grid-cols-2">
+              <div>
+                <label className="mb-2 block text-sm text-zinc-400">
+                  Seans Durumu
+                </label>
+                <select
+                  value={statusFilter}
+                  onChange={(event) =>
+                    setStatusFilter(
+                      event.target.value as SessionStatusFilter
+                    )
+                  }
+                  className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                >
+                  <option value="all">Planlandı + Ertelendi</option>
+                  <option value="planned">Planlandı</option>
+                  <option value="postponed">Ertelendi</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-2 block text-sm text-zinc-400">
+                  Seans Ara
+                </label>
+                <input
+                  value={searchText}
+                  onChange={(event) => setSearchText(event.target.value)}
+                  placeholder="Müşteri, telefon, bilet, seans..."
+                  className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                />
+              </div>
             </div>
           </div>
         </section>
 
         {listLoading ? (
           <section className="rounded-[2rem] elegant-card p-6 text-zinc-400">
-            Randevular yükleniyor...
+            Seanslar yükleniyor...
           </section>
-        ) : filteredTickets.length === 0 ? (
+        ) : filteredSessions.length === 0 ? (
           <section className="rounded-[2rem] elegant-card p-6">
             <p className="font-bold text-white">
-              Hatırlatma gönderilecek randevu bulunamadı.
+              Hatırlatma gönderilecek seans bulunamadı.
             </p>
             <p className="mt-2 text-sm text-zinc-500">
-              Seçili tarih aralığında bekleyen ve telefon numarası kayıtlı bir randevu yok.
+              Seçili tarih aralığında planlanmış veya ertelenmiş, telefon
+              numarası kayıtlı bir seans yok.
             </p>
           </section>
         ) : (
           <section className="space-y-4">
-            {filteredTickets.map((ticket) => {
-              const whatsappUrl = getWhatsAppUrl(ticket, messageTemplate, studioName);
-              const messagePreview = fillTemplate(messageTemplate, ticket, studioName);
+            {filteredSessions.map((session) => {
+              const whatsappUrl = getWhatsAppUrl(
+                session,
+                messageTemplate,
+                studioName
+              );
+              const messagePreview = fillTemplate(
+                messageTemplate,
+                session,
+                studioName
+              );
 
               return (
                 <article
-                  key={ticket.ticket_id}
+                  key={session.session_id}
                   className="rounded-[2rem] elegant-card p-4 md:p-6"
                 >
                   <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-xl font-black">{ticket.customer_name}</h3>
+                        <h3 className="text-xl font-black">
+                          {session.customer_name}
+                        </h3>
 
-                        <span className="rounded-full border border-yellow-400/30 bg-yellow-400/10 px-3 py-1 text-xs font-bold text-yellow-200">
-                          Bekliyor
+                        <span
+                          className={`rounded-full border px-3 py-1 text-xs font-bold ${sessionStatusClass(
+                            session.session_status
+                          )}`}
+                        >
+                          {sessionStatusLabel(session.session_status)}
                         </span>
 
-                        {isSameInputDate(ticket.tattoo_date, getTodayForInput()) ? (
+                        <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-bold text-sky-200">
+                          {session.session_number}. Seans
+                        </span>
+
+                        {isSameInputDate(
+                          session.session_date,
+                          getTodayForInput()
+                        ) ? (
                           <span className="rounded-full border border-red-500/30 bg-red-500/10 px-3 py-1 text-xs font-bold text-red-200">
                             BUGÜN
                           </span>
                         ) : null}
                       </div>
 
+                      <p className="mt-3 font-semibold text-yellow-100">
+                        {session.session_title}
+                      </p>
+
                       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
                         <InfoCard
-                          title="Randevu"
-                          value={`${formatDate(ticket.tattoo_date)} / ${formatTime(ticket.appointment_time)}`}
+                          title="Seans"
+                          value={`${formatDate(
+                            session.session_date
+                          )} / ${formatTime(session.session_time)}`}
                         />
-                        <InfoCard title="Telefon" value={ticket.customer_phone || "-"} />
-                        <InfoCard title="Dövmeci" value={ticket.artist_name || "-"} />
-                        <InfoCard title="Bilet" value={ticket.ticket_no || "-"} />
+                        <InfoCard
+                          title="Telefon"
+                          value={session.customer_phone || "-"}
+                        />
+                        <InfoCard
+                          title="Dövmeci"
+                          value={session.artist_name || "-"}
+                        />
+                        <InfoCard
+                          title="Bilet"
+                          value={session.ticket_no || "-"}
+                        />
                       </div>
 
                       <div className="mt-4 rounded-2xl border border-white/10 bg-black/20 p-4">
-                        <p className="text-xs font-bold text-zinc-500">Mesaj Önizlemesi</p>
+                        <p className="text-xs font-bold text-zinc-500">
+                          Mesaj Önizlemesi
+                        </p>
                         <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-300">
                           {messagePreview}
                         </p>
@@ -533,10 +667,12 @@ export default function WhatsAppHatirlatmaPage() {
                     <div className="grid shrink-0 gap-3 lg:w-56">
                       <button
                         type="button"
-                        onClick={() => handleCopyMessage(ticket)}
+                        onClick={() => handleCopyMessage(session)}
                         className="rounded-2xl border border-white/10 px-4 py-3 text-sm font-bold text-zinc-200 hover:bg-white/10"
                       >
-                        {copiedTicketId === ticket.ticket_id ? "Kopyalandı ✓" : "Mesajı Kopyala"}
+                        {copiedSessionId === session.session_id
+                          ? "Kopyalandı ✓"
+                          : "Mesajı Kopyala"}
                       </button>
 
                       {whatsappUrl ? (
@@ -559,10 +695,10 @@ export default function WhatsAppHatirlatmaPage() {
                       )}
 
                       <Link
-                        href={`/biletler/${ticket.ticket_id}`}
+                        href={`/biletler/${session.ticket_id}`}
                         className="rounded-2xl border border-yellow-400/20 px-4 py-3 text-center text-sm font-bold text-yellow-200 hover:bg-yellow-400/10"
                       >
-                        Bileti Aç
+                        Ana Bileti Aç
                       </Link>
                     </div>
                   </div>
@@ -576,7 +712,13 @@ export default function WhatsAppHatirlatmaPage() {
   );
 }
 
-function SummaryCard({ title, value }: { title: string; value: number }) {
+function SummaryCard({
+  title,
+  value,
+}: {
+  title: string;
+  value: number;
+}) {
   return (
     <div className="rounded-2xl elegant-card p-4 md:p-5">
       <p className="text-xs text-zinc-400 md:text-sm">{title}</p>
@@ -585,11 +727,19 @@ function SummaryCard({ title, value }: { title: string; value: number }) {
   );
 }
 
-function InfoCard({ title, value }: { title: string; value: string }) {
+function InfoCard({
+  title,
+  value,
+}: {
+  title: string;
+  value: string;
+}) {
   return (
     <div className="rounded-2xl elegant-card-soft p-4">
       <p className="text-xs text-zinc-500">{title}</p>
-      <p className="mt-1 break-words text-sm font-bold text-white">{value}</p>
+      <p className="mt-1 break-words text-sm font-bold text-white">
+        {value}
+      </p>
     </div>
   );
 }

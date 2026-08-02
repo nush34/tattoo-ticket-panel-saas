@@ -12,10 +12,11 @@ import {
 } from "../../lib/saas/studio";
 
 type UserRole = "owner" | "admin" | "designer" | "artist";
-type MusteriKaynagi = "kapi_musterisi" | "sosyal_medya";
+type MusteriKaynagi = "kapi_musterisi" | "sosyal_medya" | "diger";
 type OdemeYontemi = "nakit" | "kart";
 type OdemeFiltresi = "tum" | OdemeYontemi;
-type TicketDurum = "bekliyor" | "yapildi" | "iptal";
+type TicketDurum = "bekliyor" | "devam_ediyor" | "yapildi" | "iptal";
+type SessionDurum = "planned" | "completed" | "postponed" | "cancelled";
 
 type Profile = {
   id: string;
@@ -35,6 +36,27 @@ type Payment = {
   odeme_tarihi: string;
   odeme_tutari: number;
   odeme_yontemi: OdemeYontemi | null;
+  session_id?: string | null;
+  session_number?: number | null;
+  session_title?: string | null;
+};
+
+type TicketSession = {
+  id: string;
+  ticket_id: string;
+  session_number: number;
+  session_title: string;
+  appointment_date: string;
+  appointment_time: string | null;
+  artist_member_id: string | null;
+  artist_name: string | null;
+  status: SessionDurum;
+  planned_amount: number;
+  paid_amount: number;
+  notes: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 type TicketRefresh = {
@@ -69,6 +91,19 @@ type Ticket = {
   toplam_ucret: number;
   ticket_payments: Payment[] | null;
   ticket_refreshes: TicketRefresh[] | null;
+  ticket_sessions: TicketSession[];
+  total_session_count: number;
+  planned_session_count: number;
+  completed_session_count: number;
+  postponed_session_count: number;
+  cancelled_session_count: number;
+  next_session_id: string | null;
+  next_session_number: number | null;
+  next_session_title: string | null;
+  next_session_date: string | null;
+  next_session_time: string | null;
+  next_session_artist_member_id: string | null;
+  next_session_artist_name: string | null;
 };
 
 type RaporlarPanelTicketRow = {
@@ -93,6 +128,19 @@ type RaporlarPanelTicketRow = {
   price: number | string | null;
   payments: Payment[] | null;
   refreshes: TicketRefresh[] | null;
+  sessions: TicketSession[] | null;
+  total_session_count: number | string | null;
+  planned_session_count: number | string | null;
+  completed_session_count: number | string | null;
+  postponed_session_count: number | string | null;
+  cancelled_session_count: number | string | null;
+  next_session_id: string | null;
+  next_session_number: number | string | null;
+  next_session_title: string | null;
+  next_session_date: string | null;
+  next_session_time: string | null;
+  next_session_artist_member_id: string | null;
+  next_session_artist_name: string | null;
   created_at: string;
 };
 
@@ -234,7 +282,7 @@ export default function RaporlarPage() {
     setUsers(cleanUsers);
 
     const { data: ticketData, error: ticketError } = await supabase.rpc(
-      "get_raporlar_page_tickets",
+      "get_session_aware_ticket_overview",
       {
         target_studio_id: currentStudio.studio_id,
       }
@@ -279,6 +327,27 @@ export default function RaporlarPage() {
       toplam_ucret: Number(ticket.price || 0),
       ticket_payments: ticket.payments || [],
       ticket_refreshes: ticket.refreshes || [],
+      ticket_sessions: (ticket.sessions || []).map((session) => ({
+        ...session,
+        session_number: Number(session.session_number || 0),
+        planned_amount: Number(session.planned_amount || 0),
+        paid_amount: Number(session.paid_amount || 0),
+      })),
+      total_session_count: Number(ticket.total_session_count || 0),
+      planned_session_count: Number(ticket.planned_session_count || 0),
+      completed_session_count: Number(ticket.completed_session_count || 0),
+      postponed_session_count: Number(ticket.postponed_session_count || 0),
+      cancelled_session_count: Number(ticket.cancelled_session_count || 0),
+      next_session_id: ticket.next_session_id || null,
+      next_session_number: ticket.next_session_number
+        ? Number(ticket.next_session_number)
+        : null,
+      next_session_title: ticket.next_session_title || null,
+      next_session_date: ticket.next_session_date || null,
+      next_session_time: ticket.next_session_time || null,
+      next_session_artist_member_id:
+        ticket.next_session_artist_member_id || null,
+      next_session_artist_name: ticket.next_session_artist_name || null,
     }));
 
     setTickets(cleanTickets);
@@ -291,6 +360,10 @@ export default function RaporlarPage() {
 
   function getRefreshler(ticket: Ticket) {
     return ticket.ticket_refreshes || [];
+  }
+
+  function getSessions(ticket: Ticket) {
+    return ticket.ticket_sessions || [];
   }
 
   function getOdemeYontemi(payment: Payment): OdemeYontemi {
@@ -331,8 +404,12 @@ export default function RaporlarPage() {
       return false;
     }
 
-    if (dovmeciFilter !== "tum" && ticket.dovmeci_id !== dovmeciFilter) {
-      return false;
+    if (dovmeciFilter !== "tum") {
+      const hasArtistSession = getSessions(ticket).some(
+        (session) => session.artist_member_id === dovmeciFilter
+      );
+
+      if (!hasArtistSession) return false;
     }
 
     if (garantiFilter === "garanti" && !ticket.garanti_kapsaminda) {
@@ -405,16 +482,9 @@ export default function RaporlarPage() {
     return `${day}.${month}.${year}`;
   }
 
-  function formatTicketDate(ticket: Ticket) {
-    const dateText = formatOnlyDate(ticket.randevu_tarihi);
-
-    if (!ticket.randevu_saati) return dateText;
-
-    return `${dateText} ${ticket.randevu_saati.slice(0, 5)}`;
-  }
-
   function durumEtiketi(durum: string) {
     if (durum === "bekliyor") return "Bekliyor";
+    if (durum === "devam_ediyor") return "Devam Ediyor";
     if (durum === "yapildi") return "Yapıldı";
     if (durum === "iptal") return "İptal";
 
@@ -433,7 +503,8 @@ export default function RaporlarPage() {
   function musteriKaynagiEtiketi(kaynak?: string | null) {
     if (kaynak === "kapi_musterisi") return "Kapı müşterisi";
     if (kaynak === "sosyal_medya") return "Sosyal medya";
-  
+    if (kaynak === "diger") return "Diğer";
+
     return "Kaynak belirtilmedi";
   }
 
@@ -576,6 +647,43 @@ export default function RaporlarPage() {
     musteriKaynagiFilter,
     odemeYontemiFilter,
   ]);
+
+  const raporSessions = useMemo(() => {
+    return raporTickets
+      .flatMap((ticket) =>
+        getSessions(ticket).map((session) => ({ ticket, session }))
+      )
+      .filter(({ session }) => {
+        if (!dateInRange(session.appointment_date)) return false;
+        if (
+          dovmeciFilter !== "tum" &&
+          session.artist_member_id !== dovmeciFilter
+        ) {
+          return false;
+        }
+        return true;
+      });
+  }, [raporTickets, startDate, endDate, dovmeciFilter]);
+
+  const toplamSeans = raporSessions.length;
+  const planlananSeans = raporSessions.filter(
+    ({ session }) => session.status === "planned"
+  ).length;
+  const tamamlananSeans = raporSessions.filter(
+    ({ session }) => session.status === "completed"
+  ).length;
+  const ertelenenSeans = raporSessions.filter(
+    ({ session }) => session.status === "postponed"
+  ).length;
+  const iptalSeans = raporSessions.filter(
+    ({ session }) => session.status === "cancelled"
+  ).length;
+  const cokSeansliIs = raporTickets.filter(
+    (ticket) => ticket.total_session_count > 1
+  ).length;
+  const devamEdenIs = raporTickets.filter(
+    (ticket) => ticket.durum === "devam_ediyor"
+  ).length;
 
   const toplamIs = raporTickets.length;
 
@@ -720,32 +828,48 @@ export default function RaporlarPage() {
 
   const dovmeciOzetleri = useMemo(() => {
     return dovmeciler.map((dovmeci) => {
-      const dovmeciTickets = raporTickets.filter((ticket) => {
-        return ticket.dovmeci_id === dovmeci.id;
-      });
+      const personSessions = raporSessions.filter(
+        ({ session }) => session.artist_member_id === dovmeci.id
+      );
 
-      const yapilanTickets = dovmeciTickets.filter((ticket) => {
-        return ticket.durum === "yapildi";
-      });
+      const uniqueTickets = new Set(
+        personSessions.map(({ ticket }) => ticket.id)
+      ).size;
 
-      const ciro = yapilanTickets.reduce((total, ticket) => {
-        return total + Number(ticket.toplam_ucret || 0);
-      }, 0);
+      const completedSessions = personSessions.filter(
+        ({ session }) => session.status === "completed"
+      );
+
+      const plannedAmount = personSessions.reduce(
+        (total, { session }) => total + Number(session.planned_amount || 0),
+        0
+      );
+
+      const completedAmount = completedSessions.reduce(
+        (total, { session }) => total + Number(session.planned_amount || 0),
+        0
+      );
 
       return {
         id: dovmeci.id,
         full_name: dovmeci.full_name,
-        biletSayisi: dovmeciTickets.length,
-        yapilan: yapilanTickets.length,
-        bekleyen: dovmeciTickets.filter((ticket) => {
-          return ticket.durum === "bekliyor";
-        }).length,
-        refresh: dovmeciTickets.filter((ticket) => ticketRefreshMi(ticket))
-          .length,
-        ciro,
+        biletSayisi: uniqueTickets,
+        seansSayisi: personSessions.length,
+        yapilan: completedSessions.length,
+        bekleyen: personSessions.filter(
+          ({ session }) => session.status === "planned"
+        ).length,
+        ertelenen: personSessions.filter(
+          ({ session }) => session.status === "postponed"
+        ).length,
+        iptal: personSessions.filter(
+          ({ session }) => session.status === "cancelled"
+        ).length,
+        planlananTutar: plannedAmount,
+        tamamlananTutar: completedAmount,
       };
     });
-  }, [dovmeciler, raporTickets]);
+  }, [dovmeciler, raporSessions]);
 
   const filtersActive =
     startDate !== getFirstDayOfMonth() ||
@@ -894,6 +1018,7 @@ export default function RaporlarPage() {
               >
                 <option value="tum">Tüm durumlar</option>
                 <option value="bekliyor">Bekliyor</option>
+                <option value="devam_ediyor">Devam Ediyor</option>
                 <option value="yapildi">Yapıldı</option>
                 <option value="iptal">İptal</option>
               </select>
@@ -932,6 +1057,7 @@ export default function RaporlarPage() {
                 <option value="tum">Tüm kaynaklar</option>
                 <option value="sosyal_medya">Sosyal medya</option>
                 <option value="kapi_musterisi">Kapı müşterisi</option>
+                <option value="diger">Diğer</option>
               </select>
             </div>
 
@@ -1036,6 +1162,30 @@ export default function RaporlarPage() {
         </section>
 
         <section className="rounded-[2rem] elegant-card p-4 md:p-6 mb-8">
+          <div className="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
+            <div>
+              <h2 className="text-xl md:text-2xl font-black">Seans Özeti</h2>
+              <p className="mt-1 text-sm text-zinc-500">
+                Dövme işi sayısı ile gerçek seans yoğunluğunu ayrı gösterir.
+              </p>
+            </div>
+            <p className="text-xs text-zinc-500">
+              Finansal ciro ana bilet üzerinden yalnızca bir kez hesaplanır.
+            </p>
+          </div>
+
+          <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+            <SummaryCard label="Toplam Seans" value={String(toplamSeans)} />
+            <SummaryCard label="Planlandı" value={String(planlananSeans)} />
+            <SummaryCard label="Tamamlandı" value={String(tamamlananSeans)} />
+            <SummaryCard label="Ertelendi" value={String(ertelenenSeans)} />
+            <SummaryCard label="İptal Seans" value={String(iptalSeans)} />
+            <SummaryCard label="Devam Eden İş" value={String(devamEdenIs)} />
+            <SummaryCard label="Çok Seanslı İş" value={String(cokSeansliIs)} />
+          </div>
+        </section>
+
+        <section className="rounded-[2rem] elegant-card p-4 md:p-6 mb-8">
           <h2 className="text-xl md:text-2xl font-black mb-4">
             Müşteri Kaynağı Raporu
           </h2>
@@ -1120,15 +1270,20 @@ export default function RaporlarPage() {
                 >
                   <h3 className="font-bold text-lg">{item.full_name}</h3>
 
-                  <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mt-4">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
                     <MiniCard label="İş" value={String(item.biletSayisi)} />
-                    <MiniCard label="Yapılan" value={String(item.yapilan)} />
-                    <MiniCard label="Bekleyen" value={String(item.bekleyen)} />
-                    <MiniCard label="Refresh" value={String(item.refresh)} />
+                    <MiniCard label="Seans" value={String(item.seansSayisi)} />
+                    <MiniCard label="Tamamlanan" value={String(item.yapilan)} />
+                    <MiniCard label="Planlanan" value={String(item.bekleyen)} />
+                    <MiniCard label="Ertelenen" value={String(item.ertelenen)} />
+                    <MiniCard label="İptal" value={String(item.iptal)} />
                     <MiniCard
-                      label="Yapılan Ciro"
-                      value={formatPrice(item.ciro)}
-                      className="col-span-2 md:col-span-1"
+                      label="Seans Planı"
+                      value={formatPrice(item.planlananTutar)}
+                    />
+                    <MiniCard
+                      label="Tamamlanan Tutar"
+                      value={formatPrice(item.tamamlananTutar)}
                     />
                   </div>
                 </div>
@@ -1328,12 +1483,25 @@ export default function RaporlarPage() {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-5 gap-3 mt-4">
+                    <div className="grid grid-cols-1 md:grid-cols-6 gap-3 mt-4">
                       <MiniCard
                         label="Müşteri"
                         value={ticket.musteri_ad_soyad || "-"}
                       />
-                      <MiniCard label="Randevu" value={formatTicketDate(ticket)} />
+                      <MiniCard
+                        label="Sonraki Seans"
+                        value={
+                          ticket.next_session_date
+                            ? `${formatOnlyDate(ticket.next_session_date)} ${
+                                ticket.next_session_time?.slice(0, 5) || ""
+                              }`
+                            : "Aktif seans yok"
+                        }
+                      />
+                      <MiniCard
+                        label="Seans İlerlemesi"
+                        value={`${ticket.completed_session_count}/${ticket.total_session_count}`}
+                      />
                       <MiniCard label="Toplam" value={formatPrice(toplam)} />
                       <MiniCard
                         label="Nakit / Kart"

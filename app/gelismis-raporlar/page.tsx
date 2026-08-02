@@ -13,9 +13,10 @@ import {
 } from "../../lib/saas/studio";
 
 type UserRole = "owner" | "admin" | "designer" | "artist";
-type MusteriKaynagi = "kapi_musterisi" | "sosyal_medya";
+type MusteriKaynagi = "kapi_musterisi" | "sosyal_medya" | "diger";
 type OdemeYontemi = "nakit" | "kart";
-type TicketDurum = "bekliyor" | "yapildi" | "iptal";
+type TicketDurum = "bekliyor" | "devam_ediyor" | "yapildi" | "iptal";
+type SessionDurum = "planned" | "completed" | "postponed" | "cancelled";
 
 type Profile = {
   id: string;
@@ -35,6 +36,27 @@ type Payment = {
   odeme_tarihi: string;
   odeme_tutari: number;
   odeme_yontemi: OdemeYontemi | null;
+  session_id?: string | null;
+  session_number?: number | null;
+  session_title?: string | null;
+};
+
+type TicketSession = {
+  id: string;
+  ticket_id: string;
+  session_number: number;
+  session_title: string;
+  appointment_date: string;
+  appointment_time: string | null;
+  artist_member_id: string | null;
+  artist_name: string | null;
+  status: SessionDurum;
+  planned_amount: number;
+  paid_amount: number;
+  notes: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 type TicketRefresh = {
@@ -63,6 +85,19 @@ type Ticket = {
   toplam_ucret: number;
   ticket_payments: Payment[];
   ticket_refreshes: TicketRefresh[];
+  ticket_sessions: TicketSession[];
+  total_session_count: number;
+  planned_session_count: number;
+  completed_session_count: number;
+  postponed_session_count: number;
+  cancelled_session_count: number;
+  next_session_id: string | null;
+  next_session_number: number | null;
+  next_session_title: string | null;
+  next_session_date: string | null;
+  next_session_time: string | null;
+  next_session_artist_member_id: string | null;
+  next_session_artist_name: string | null;
 };
 
 type RaporlarPanelTicketRow = {
@@ -87,6 +122,19 @@ type RaporlarPanelTicketRow = {
   price: number | string | null;
   payments: Payment[] | null;
   refreshes: TicketRefresh[] | null;
+  sessions: TicketSession[] | null;
+  total_session_count: number | string | null;
+  planned_session_count: number | string | null;
+  completed_session_count: number | string | null;
+  postponed_session_count: number | string | null;
+  cancelled_session_count: number | string | null;
+  next_session_id: string | null;
+  next_session_number: number | string | null;
+  next_session_title: string | null;
+  next_session_date: string | null;
+  next_session_time: string | null;
+  next_session_artist_member_id: string | null;
+  next_session_artist_name: string | null;
   created_at: string;
 };
 
@@ -107,7 +155,9 @@ type RankingRow = {
   id: string;
   name: string;
   ticketCount: number;
+  sessionCount?: number;
   completedCount: number;
+  postponedCount?: number;
   revenue: number;
   collected: number;
   refreshCount: number;
@@ -193,6 +243,10 @@ function getRefreshes(ticket: Ticket) {
   return ticket.ticket_refreshes || [];
 }
 
+function getSessions(ticket: Ticket) {
+  return ticket.ticket_sessions || [];
+}
+
 function getTicketCollected(
   ticket: Ticket,
   paymentFilter: PaymentFilter = "tum"
@@ -233,12 +287,14 @@ function roleLabel(role: UserRole) {
 function sourceLabel(source?: MusteriKaynagi | null) {
   if (source === "kapi_musterisi") return "Kapı müşterisi";
   if (source === "sosyal_medya") return "Sosyal medya";
+  if (source === "diger") return "Diğer";
 
   return "Belirtilmedi";
 }
 
 function statusLabel(status: TicketDurum) {
   if (status === "yapildi") return "Yapıldı";
+  if (status === "devam_ediyor") return "Devam Ediyor";
   if (status === "iptal") return "İptal";
 
   return "Bekliyor";
@@ -384,7 +440,7 @@ export default function GelismisRaporlarPage() {
     setUsers(cleanUsers);
 
     const { data: ticketData, error: ticketError } = await supabase.rpc(
-      "get_advanced_reports_page_tickets",
+      "get_session_aware_ticket_overview",
       {
         target_studio_id: currentStudio.studio_id,
       }
@@ -425,6 +481,27 @@ export default function GelismisRaporlarPage() {
       toplam_ucret: Number(ticket.price || 0),
       ticket_payments: ticket.payments || [],
       ticket_refreshes: ticket.refreshes || [],
+      ticket_sessions: (ticket.sessions || []).map((session) => ({
+        ...session,
+        session_number: Number(session.session_number || 0),
+        planned_amount: Number(session.planned_amount || 0),
+        paid_amount: Number(session.paid_amount || 0),
+      })),
+      total_session_count: Number(ticket.total_session_count || 0),
+      planned_session_count: Number(ticket.planned_session_count || 0),
+      completed_session_count: Number(ticket.completed_session_count || 0),
+      postponed_session_count: Number(ticket.postponed_session_count || 0),
+      cancelled_session_count: Number(ticket.cancelled_session_count || 0),
+      next_session_id: ticket.next_session_id || null,
+      next_session_number: ticket.next_session_number
+        ? Number(ticket.next_session_number)
+        : null,
+      next_session_title: ticket.next_session_title || null,
+      next_session_date: ticket.next_session_date || null,
+      next_session_time: ticket.next_session_time || null,
+      next_session_artist_member_id:
+        ticket.next_session_artist_member_id || null,
+      next_session_artist_name: ticket.next_session_artist_name || null,
     }));
 
     setTickets(cleanTickets);
@@ -461,11 +538,12 @@ export default function GelismisRaporlarPage() {
         return false;
       }
 
-      if (
-        artistFilter !== "tum" &&
-        ticket.dovmeci_id !== artistFilter
-      ) {
-        return false;
+      if (artistFilter !== "tum") {
+        const hasArtistSession = getSessions(ticket).some(
+          (session) => session.artist_member_id === artistFilter
+        );
+
+        if (!hasArtistSession) return false;
       }
 
       if (
@@ -496,6 +574,25 @@ export default function GelismisRaporlarPage() {
     paymentFilter,
   ]);
 
+  const filteredSessions = useMemo(() => {
+    return filteredTickets
+      .flatMap((ticket) =>
+        getSessions(ticket).map((session) => ({ ticket, session }))
+      )
+      .filter(({ session }) => {
+        if (!isDateInRange(session.appointment_date, startDate, endDate)) {
+          return false;
+        }
+        if (
+          artistFilter !== "tum" &&
+          session.artist_member_id !== artistFilter
+        ) {
+          return false;
+        }
+        return true;
+      });
+  }, [filteredTickets, startDate, endDate, artistFilter]);
+
   const analytics = useMemo(() => {
     const totalTickets = filteredTickets.length;
     const completedTickets = filteredTickets.filter(
@@ -506,6 +603,22 @@ export default function GelismisRaporlarPage() {
     );
     const cancelledTickets = filteredTickets.filter(
       (ticket) => ticket.durum === "iptal"
+    );
+    const ongoingTickets = filteredTickets.filter(
+      (ticket) => ticket.durum === "devam_ediyor"
+    );
+
+    const plannedSessions = filteredSessions.filter(
+      ({ session }) => session.status === "planned"
+    );
+    const completedSessions = filteredSessions.filter(
+      ({ session }) => session.status === "completed"
+    );
+    const postponedSessions = filteredSessions.filter(
+      ({ session }) => session.status === "postponed"
+    );
+    const cancelledSessions = filteredSessions.filter(
+      ({ session }) => session.status === "cancelled"
     );
 
     const totalRevenue = filteredTickets.reduce(
@@ -549,6 +662,18 @@ export default function GelismisRaporlarPage() {
       completedCount: completedTickets.length,
       waitingCount: waitingTickets.length,
       cancelledCount: cancelledTickets.length,
+      ongoingCount: ongoingTickets.length,
+      totalSessions: filteredSessions.length,
+      plannedSessionCount: plannedSessions.length,
+      completedSessionCount: completedSessions.length,
+      postponedSessionCount: postponedSessions.length,
+      cancelledSessionCount: cancelledSessions.length,
+      sessionCompletionRate: filteredSessions.length
+        ? (completedSessions.length / filteredSessions.length) * 100
+        : 0,
+      multiSessionTicketCount: filteredTickets.filter(
+        (ticket) => ticket.total_session_count > 1
+      ).length,
       totalRevenue,
       completedRevenue,
       totalCollected,
@@ -574,7 +699,7 @@ export default function GelismisRaporlarPage() {
         ? (guaranteeCount / totalTickets) * 100
         : 0,
     };
-  }, [filteredTickets, paymentFilter]);
+  }, [filteredTickets, filteredSessions, paymentFilter]);
 
   const monthlySummaries = useMemo<MonthlySummary[]>(() => {
     const map = new Map<string, MonthlySummary>();
@@ -627,6 +752,13 @@ export default function GelismisRaporlarPage() {
         value: analytics.completedCount,
         percent: analytics.totalTickets
           ? (analytics.completedCount / analytics.totalTickets) * 100
+          : 0,
+      },
+      {
+        label: "Devam Ediyor",
+        value: analytics.ongoingCount,
+        percent: analytics.totalTickets
+          ? (analytics.ongoingCount / analytics.totalTickets) * 100
           : 0,
       },
       {
@@ -727,45 +859,53 @@ export default function GelismisRaporlarPage() {
   const artistRanking = useMemo<RankingRow[]>(() => {
     return artists
       .map((artist) => {
-        const personTickets = filteredTickets.filter(
-          (ticket) => ticket.dovmeci_id === artist.id
+        const personSessions = filteredSessions.filter(
+          ({ session }) => session.artist_member_id === artist.id
         );
 
-        const completedTickets = personTickets.filter(
-          (ticket) => ticket.durum === "yapildi"
+        const completedSessions = personSessions.filter(
+          ({ session }) => session.status === "completed"
         );
 
-        const revenue = completedTickets.reduce(
-          (total, ticket) => total + Number(ticket.toplam_ucret || 0),
+        const ticketIds = new Set(
+          personSessions.map(({ ticket }) => ticket.id)
+        );
+
+        const completedAmount = completedSessions.reduce(
+          (total, { session }) =>
+            total + Number(session.planned_amount || 0),
           0
         );
-
-        const collected = completedTickets.reduce(
-          (total, ticket) =>
-            total + getTicketCollected(ticket, paymentFilter),
-          0
-        );
-
-        const refreshCount = personTickets.filter(
-          isTicketRefreshed
-        ).length;
 
         return {
           id: artist.id,
           name: artist.full_name,
-          ticketCount: personTickets.length,
-          completedCount: completedTickets.length,
-          revenue,
-          collected,
-          refreshCount,
-          completionRate: personTickets.length
-            ? (completedTickets.length / personTickets.length) * 100
+          ticketCount: ticketIds.size,
+          sessionCount: personSessions.length,
+          completedCount: completedSessions.length,
+          postponedCount: personSessions.filter(
+            ({ session }) => session.status === "postponed"
+          ).length,
+          revenue: completedAmount,
+          collected: completedSessions.reduce(
+            (total, { session }) =>
+              total + Number(session.paid_amount || 0),
+            0
+          ),
+          refreshCount: Array.from(ticketIds).filter((ticketId) =>
+            filteredTickets.some(
+              (ticket) =>
+                ticket.id === ticketId && isTicketRefreshed(ticket)
+            )
+          ).length,
+          completionRate: personSessions.length
+            ? (completedSessions.length / personSessions.length) * 100
             : 0,
         };
       })
-      .filter((item) => item.ticketCount > 0)
+      .filter((item) => (item.sessionCount || 0) > 0)
       .sort((a, b) => b.completedCount - a.completedCount);
-  }, [artists, filteredTickets, paymentFilter]);
+  }, [artists, filteredSessions, filteredTickets]);
 
   const weekdaySummary = useMemo(() => {
     const summary = DAY_LABELS.map((label, index) => ({
@@ -776,26 +916,24 @@ export default function GelismisRaporlarPage() {
       revenue: 0,
     }));
 
-    filteredTickets.forEach((ticket) => {
-      const cleanDate = dateToInputDate(ticket.randevu_tarihi);
-
+    filteredSessions.forEach(({ session }) => {
+      const cleanDate = dateToInputDate(session.appointment_date);
       if (!cleanDate) return;
 
       const date = new Date(`${cleanDate}T12:00:00`);
-      const javascriptDay = date.getDay();
-      const mondayBasedIndex = (javascriptDay + 6) % 7;
+      const mondayBasedIndex = (date.getDay() + 6) % 7;
       const target = summary[mondayBasedIndex];
 
       target.ticketCount += 1;
 
-      if (ticket.durum === "yapildi") {
+      if (session.status === "completed") {
         target.completedCount += 1;
-        target.revenue += Number(ticket.toplam_ucret || 0);
+        target.revenue += Number(session.planned_amount || 0);
       }
     });
 
     return summary.sort((a, b) => b.ticketCount - a.ticketCount);
-  }, [filteredTickets]);
+  }, [filteredSessions]);
 
   const maxWeekdayTickets = useMemo(() => {
     return Math.max(
@@ -1000,6 +1138,7 @@ export default function GelismisRaporlarPage() {
               >
                 <option value="tum">Tüm durumlar</option>
                 <option value="bekliyor">Bekliyor</option>
+                <option value="devam_ediyor">Devam Ediyor</option>
                 <option value="yapildi">Yapıldı</option>
                 <option value="iptal">İptal</option>
               </select>
@@ -1048,6 +1187,7 @@ export default function GelismisRaporlarPage() {
                 <option value="tum">Tüm kaynaklar</option>
                 <option value="kapi_musterisi">Kapı müşterisi</option>
                 <option value="sosyal_medya">Sosyal medya</option>
+                <option value="diger">Diğer</option>
               </select>
             </FilterField>
 
@@ -1120,6 +1260,51 @@ export default function GelismisRaporlarPage() {
           />
         </section>
 
+        <section className="mb-8 rounded-[2rem] elegant-card p-5">
+          <SectionTitle
+            title="Seans Analizi"
+            description="Dövme işi sayısını gerçek seans yoğunluğundan ayırır; ana bilet cirosu tekrar sayılmaz."
+          />
+
+          <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+            <MetricCard
+              label="Toplam Seans"
+              value={String(analytics.totalSessions)}
+              detail={`${analytics.multiSessionTicketCount} çok seanslı iş`}
+            />
+            <MetricCard
+              label="Planlandı"
+              value={String(analytics.plannedSessionCount)}
+              detail="Aktif seans"
+            />
+            <MetricCard
+              label="Tamamlandı"
+              value={String(analytics.completedSessionCount)}
+              detail={formatPercent(analytics.sessionCompletionRate)}
+            />
+            <MetricCard
+              label="Ertelendi"
+              value={String(analytics.postponedSessionCount)}
+              detail="Yeniden planlanmalı"
+            />
+            <MetricCard
+              label="İptal Seans"
+              value={String(analytics.cancelledSessionCount)}
+              detail="İptal edilen seans"
+            />
+            <MetricCard
+              label="Devam Eden İş"
+              value={String(analytics.ongoingCount)}
+              detail="Kısmen tamamlandı"
+            />
+            <MetricCard
+              label="Seans Başarı"
+              value={formatPercent(analytics.sessionCompletionRate)}
+              detail="Tamamlanan / toplam"
+            />
+          </div>
+        </section>
+
         <section className="mb-8 grid grid-cols-1 gap-5 xl:grid-cols-3">
           <div className="rounded-[2rem] elegant-card p-5 xl:col-span-2">
             <SectionTitle
@@ -1139,7 +1324,7 @@ export default function GelismisRaporlarPage() {
                           {item.label}
                         </p>
                         <p className="text-xs text-zinc-500">
-                          {item.ticketCount} iş / {item.completedCount} tamamlandı
+                          {item.ticketCount} seans / {item.completedCount} tamamlandı
                         </p>
                       </div>
 
@@ -1213,7 +1398,7 @@ export default function GelismisRaporlarPage() {
                         {sourceLabel(item.source)}
                       </p>
                       <p className="mt-1 text-xs text-zinc-500">
-                        {item.ticketCount} iş / {formatPercent(item.percent)}
+                        {item.ticketCount} seans / {formatPercent(item.percent)}
                       </p>
                     </div>
 
@@ -1242,7 +1427,7 @@ export default function GelismisRaporlarPage() {
           <div className="rounded-[2rem] elegant-card p-5">
             <SectionTitle
               title="En Yoğun Günler"
-              description="Rezervasyonların haftanın hangi günlerinde yoğunlaştığını gösterir."
+              description="Seansların haftanın hangi günlerinde yoğunlaştığını gösterir."
             />
 
             <div className="mt-6 space-y-4">
@@ -1252,12 +1437,12 @@ export default function GelismisRaporlarPage() {
                     <div>
                       <p className="font-bold">{item.label}</p>
                       <p className="text-xs text-zinc-500">
-                        {item.completedCount} tamamlanan iş
+                        {item.completedCount} tamamlanan seans
                       </p>
                     </div>
 
                     <p className="text-sm font-black">
-                      {item.ticketCount} iş
+                      {item.ticketCount} seans
                     </p>
                   </div>
 
@@ -1551,7 +1736,9 @@ function RankingTable({
                   <div className="min-w-0">
                     <p className="truncate font-black">{row.name}</p>
                     <p className="mt-1 text-xs text-zinc-500">
-                      {row.ticketCount} iş / {row.completedCount} tamamlandı
+                      {row.sessionCount !== undefined
+                        ? `${row.ticketCount} iş / ${row.sessionCount} seans / ${row.completedCount} tamamlandı`
+                        : `${row.ticketCount} iş / ${row.completedCount} tamamlandı`}
                     </p>
                   </div>
                 </div>
@@ -1575,8 +1762,8 @@ function RankingTable({
                   value={String(row.refreshCount)}
                 />
                 <MiniMetric
-                  label="İş"
-                  value={String(row.ticketCount)}
+                  label={row.sessionCount !== undefined ? "Seans" : "İş"}
+                  value={String(row.sessionCount ?? row.ticketCount)}
                 />
               </div>
             </div>

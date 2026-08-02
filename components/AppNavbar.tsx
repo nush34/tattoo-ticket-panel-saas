@@ -17,10 +17,38 @@ type ExtraLink = {
   description: string;
 };
 
+type MyAddonRow = {
+  addon_code: string;
+  addon_name: string;
+  is_enabled: boolean;
+  license_status: string | null;
+};
+
 function addCacheBuster(url: string) {
   const separator = url.includes("?") ? "&" : "?";
 
   return `${url}${separator}v=${Date.now()}`;
+}
+
+function normalizeAddonText(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase("tr-TR");
+}
+
+function isCustomerCrmAddon(addon: MyAddonRow) {
+  if (!addon.is_enabled) return false;
+
+  const searchable = normalizeAddonText(
+    `${addon.addon_code || ""} ${addon.addon_name || ""}`
+  );
+
+  return (
+    searchable.includes("crm") ||
+    searchable.includes("musteri") ||
+    searchable.includes("customer")
+  );
 }
 
 async function resolveNavbarLogo(
@@ -76,6 +104,9 @@ export default function AppNavbar() {
     useState(false);
 
   const [hasWhatsAppReminders, setHasWhatsAppReminders] =
+    useState(false);
+
+  const [hasCustomerCrm, setHasCustomerCrm] =
     useState(false);
 
   const [extrasOpen, setExtrasOpen] = useState(false);
@@ -150,6 +181,7 @@ export default function AppNavbar() {
       setLogoSrc(null);
       setHasAdvancedReports(false);
       setHasWhatsAppReminders(false);
+      setHasCustomerCrm(false);
       setLoading(false);
       return;
     }
@@ -206,12 +238,21 @@ export default function AppNavbar() {
     }
 
     if (canManageAddons) {
-      const {
-        data: whatsappAddonData,
-        error: whatsappAddonError,
-      } = await supabase.rpc("has_my_addon", {
-        p_addon_code: "whatsapp_reminders",
-      });
+      const [
+        {
+          data: whatsappAddonData,
+          error: whatsappAddonError,
+        },
+        {
+          data: myAddonData,
+          error: myAddonError,
+        },
+      ] = await Promise.all([
+        supabase.rpc("has_my_addon", {
+          p_addon_code: "whatsapp_reminders",
+        }),
+        supabase.rpc("get_my_addons"),
+      ]);
 
       if (whatsappAddonError) {
         console.error(
@@ -223,8 +264,24 @@ export default function AppNavbar() {
       } else {
         setHasWhatsAppReminders(Boolean(whatsappAddonData));
       }
+
+      if (myAddonError) {
+        console.error(
+          "Navbar customer CRM addon error:",
+          myAddonError.message
+        );
+
+        setHasCustomerCrm(false);
+      } else {
+        const addons = Array.isArray(myAddonData)
+          ? (myAddonData as MyAddonRow[])
+          : [];
+
+        setHasCustomerCrm(addons.some(isCustomerCrmAddon));
+      }
     } else {
       setHasWhatsAppReminders(false);
+      setHasCustomerCrm(false);
     }
 
     setLoading(false);
@@ -279,6 +336,14 @@ export default function AppNavbar() {
       href: "/whatsapp-hatirlatma",
       label: "WhatsApp Hatırlatma",
       description: "Randevular için hazır WhatsApp mesajları",
+    });
+  }
+
+  if (hasCustomerCrm) {
+    activeExtraLinks.push({
+      href: "/musteri-crm",
+      label: "Müşteri CRM",
+      description: "Müşteri geçmişi, iletişim ve finans özeti",
     });
   }
 

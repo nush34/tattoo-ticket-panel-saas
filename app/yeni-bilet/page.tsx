@@ -14,7 +14,7 @@ import {
 type UserRole = "owner" | "admin" | "tasarimci" | "dovmeci";
 type MusteriKaynagi = "kapi" | "sosyal_medya";
 type OdemeYontemi = "nakit" | "kart";
-type TicketStatus = "bekliyor" | "yapildi" | "iptal";
+type SessionStatus = "planned" | "completed" | "postponed" | "cancelled";
 
 type Profile = {
   id: string;
@@ -24,22 +24,31 @@ type Profile = {
   is_active: boolean;
 };
 
+type SessionForm = {
+  client_key: string;
+  session_number: number;
+  session_title: string;
+  appointment_date: string;
+  appointment_time: string;
+  artist_member_id: string;
+  status: SessionStatus;
+  planned_amount: string;
+  notes: string;
+};
+
 type PaymentForm = {
   odeme_tarihi: string;
   odeme_tutari: string;
   odeme_yontemi: OdemeYontemi;
+  session_number: number | null;
 };
 
 type TicketForm = {
   musteri_ad_soyad: string;
   musteri_telefon: string;
   musteri_kaynagi: MusteriKaynagi;
-  randevu_tarihi: string;
-  randevu_saati: string;
   tasarimci_id: string;
-  dovmeci_id: string;
   toplam_ucret: string;
-  durum: TicketStatus;
   garanti_kapsaminda: boolean;
   tasarimci_notu: string;
 };
@@ -62,6 +71,20 @@ function getCurrentTimeForInput() {
   return `${hour}:${minute}`;
 }
 
+function createDefaultSession(sessionNumber = 1): SessionForm {
+  return {
+    client_key: crypto.randomUUID(),
+    session_number: sessionNumber,
+    session_title: `${sessionNumber}. Seans`,
+    appointment_date: getTodayForInput(),
+    appointment_time: getCurrentTimeForInput(),
+    artist_member_id: "",
+    status: "planned",
+    planned_amount: "",
+    notes: "",
+  };
+}
+
 function studioRoleToOldRole(
   role: CurrentStudio["role"] | StudioStaffMember["role"]
 ): UserRole {
@@ -72,16 +95,21 @@ function studioRoleToOldRole(
 }
 
 function oldSourceToSaas(source: MusteriKaynagi) {
-  if (source === "kapi") return "kapi_musterisi";
-  return "sosyal_medya";
+  return source === "kapi" ? "kapi_musterisi" : "sosyal_medya";
 }
 
 function roleLabel(role: UserRole) {
   if (role === "owner") return "Owner";
   if (role === "admin") return "Admin";
   if (role === "tasarimci") return "Tasarımcı";
-  if (role === "dovmeci") return "Dövmeci";
-  return role;
+  return "Dövmeci";
+}
+
+function sessionStatusLabel(status: SessionStatus) {
+  if (status === "completed") return "Tamamlandı";
+  if (status === "postponed") return "Ertelendi";
+  if (status === "cancelled") return "İptal Edildi";
+  return "Planlandı";
 }
 
 export default function YeniBiletPage() {
@@ -93,31 +121,30 @@ export default function YeniBiletPage() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
 
   const [form, setForm] = useState<TicketForm>({
     musteri_ad_soyad: "",
     musteri_telefon: "",
     musteri_kaynagi: "sosyal_medya",
-    randevu_tarihi: getTodayForInput(),
-    randevu_saati: getCurrentTimeForInput(),
     tasarimci_id: "",
-    dovmeci_id: "",
     toplam_ucret: "",
-    durum: "bekliyor",
     garanti_kapsaminda: false,
     tasarimci_notu: "",
   });
+
+  const [sessions, setSessions] = useState<SessionForm[]>([
+    createDefaultSession(1),
+  ]);
 
   const [payments, setPayments] = useState<PaymentForm[]>([
     {
       odeme_tarihi: getTodayForInput(),
       odeme_tutari: "",
       odeme_yontemi: "nakit",
+      session_number: null,
     },
   ]);
 
@@ -128,7 +155,6 @@ export default function YeniBiletPage() {
   async function loadData() {
     setLoading(true);
     setErrorMessage("");
-    setSuccessMessage("");
 
     const supabase = createClient();
     const { data: sessionData } = await supabase.auth.getSession();
@@ -164,7 +190,6 @@ export default function YeniBiletPage() {
     setProfile(currentProfile);
 
     const staff = await getStudioStaff(currentStudio.studio_id);
-
     const cleanUsers: Profile[] = staff.map((member) => ({
       id: member.member_id,
       full_name: member.full_name,
@@ -181,187 +206,240 @@ export default function YeniBiletPage() {
       activeUsers.find((user) => user.role === "admin") ||
       activeUsers.find((user) => user.role === "owner");
 
-    const currentUserCanChooseDesigner =
+    const canChoose =
       currentStudio.role === "owner" || currentStudio.role === "admin";
 
-    setForm((prev) => ({
-      ...prev,
-      tasarimci_id: currentUserCanChooseDesigner
+    setForm((previous) => ({
+      ...previous,
+      tasarimci_id: canChoose
         ? firstDesigner?.id || ""
         : currentStudio.member_id,
-      dovmeci_id: "",
     }));
 
     setLoading(false);
   }
 
-  const tasarimcilar = useMemo(() => {
-    return users.filter((user) => {
-      return (
-        user.is_active &&
-        (user.role === "owner" || user.role === "admin" || user.role === "tasarimci")
-      );
-    });
-  }, [users]);
+  const tasarimcilar = useMemo(
+    () =>
+      users.filter(
+        (user) =>
+          user.is_active &&
+          (user.role === "owner" ||
+            user.role === "admin" ||
+            user.role === "tasarimci")
+      ),
+    [users]
+  );
 
-  const dovmeciler = useMemo(() => {
-    return users.filter((user) => user.is_active && user.role === "dovmeci");
-  }, [users]);
+  const dovmeciler = useMemo(
+    () => users.filter((user) => user.is_active && user.role === "dovmeci"),
+    [users]
+  );
 
-  const canChooseDesigner = profile?.role === "owner" || profile?.role === "admin";
+  const canChooseDesigner =
+    profile?.role === "owner" || profile?.role === "admin";
 
-  function updateForm<K extends keyof TicketForm>(key: K, value: TicketForm[K]) {
-    setForm((prev) => ({
-      ...prev,
-      [key]: value,
-    }));
+  const toplamUcretNumber = Number(form.toplam_ucret || 0);
+  const toplamPlanlanan = sessions.reduce(
+    (total, session) => total + Number(session.planned_amount || 0),
+    0
+  );
+  const toplamAlinan = payments.reduce(
+    (total, payment) => total + Number(payment.odeme_tutari || 0),
+    0
+  );
+  const toplamNakit = payments.reduce(
+    (total, payment) =>
+      payment.odeme_yontemi === "nakit"
+        ? total + Number(payment.odeme_tutari || 0)
+        : total,
+    0
+  );
+  const toplamKart = payments.reduce(
+    (total, payment) =>
+      payment.odeme_yontemi === "kart"
+        ? total + Number(payment.odeme_tutari || 0)
+        : total,
+    0
+  );
+  const toplamKalan = toplamUcretNumber - toplamAlinan;
 
+  function formatPrice(value: number) {
+    return `${Number(value || 0).toLocaleString("tr-TR")} TL`;
+  }
+
+  function updateForm<K extends keyof TicketForm>(
+    key: K,
+    value: TicketForm[K]
+  ) {
+    setForm((previous) => ({ ...previous, [key]: value }));
     setErrorMessage("");
     setSuccessMessage("");
   }
 
-  function updatePayment(index: number, key: keyof PaymentForm, value: string) {
-    setPayments((prev) => {
-      return prev.map((payment, paymentIndex) => {
-        if (paymentIndex !== index) return payment;
-        return {
-          ...payment,
-          [key]: value,
-        };
-      });
+  function updateSession<K extends keyof SessionForm>(
+    clientKey: string,
+    key: K,
+    value: SessionForm[K]
+  ) {
+    setSessions((previous) =>
+      previous.map((session) =>
+        session.client_key === clientKey
+          ? { ...session, [key]: value }
+          : session
+      )
+    );
+  }
+
+  function addSession() {
+    const nextNumber = sessions.length + 1;
+    const lastSession = sessions[sessions.length - 1];
+    const nextSession = createDefaultSession(nextNumber);
+
+    if (lastSession) {
+      nextSession.appointment_date = lastSession.appointment_date;
+      nextSession.appointment_time = lastSession.appointment_time;
+      nextSession.artist_member_id = lastSession.artist_member_id;
+    }
+
+    setSessions((previous) => [...previous, nextSession]);
+  }
+
+  function removeSession(clientKey: string) {
+    if (sessions.length === 1) {
+      setErrorMessage("Bilette en az bir seans bulunmalıdır.");
+      return;
+    }
+
+    const removed = sessions.find((session) => session.client_key === clientKey);
+    const remaining = sessions
+      .filter((session) => session.client_key !== clientKey)
+      .map((session, index) => ({
+        ...session,
+        session_number: index + 1,
+        session_title:
+          session.session_title === `${session.session_number}. Seans`
+            ? `${index + 1}. Seans`
+            : session.session_title,
+      }));
+
+    const numberMap = new Map<number, number>();
+    remaining.forEach((session) => {
+      const oldSession = sessions.find(
+        (item) => item.client_key === session.client_key
+      );
+      if (oldSession) numberMap.set(oldSession.session_number, session.session_number);
     });
 
-    setErrorMessage("");
-    setSuccessMessage("");
+    setSessions(remaining);
+    setPayments((previous) =>
+      previous.map((payment) => {
+        if (payment.session_number === removed?.session_number) {
+          return { ...payment, session_number: null };
+        }
+
+        if (payment.session_number !== null) {
+          return {
+            ...payment,
+            session_number:
+              numberMap.get(payment.session_number) ?? payment.session_number,
+          };
+        }
+
+        return payment;
+      })
+    );
+  }
+
+  function updatePayment(
+    index: number,
+    key: keyof PaymentForm,
+    value: string | number | null
+  ) {
+    setPayments((previous) =>
+      previous.map((payment, paymentIndex) =>
+        paymentIndex === index ? { ...payment, [key]: value } : payment
+      )
+    );
   }
 
   function addPayment() {
-    setPayments((prev) => [
-      ...prev,
+    setPayments((previous) => [
+      ...previous,
       {
         odeme_tarihi: getTodayForInput(),
         odeme_tutari: "",
         odeme_yontemi: "nakit",
+        session_number: null,
       },
     ]);
   }
 
   function removePayment(index: number) {
-    setPayments((prev) => {
-      if (prev.length === 1) {
-        return [
-          {
-            odeme_tarihi: getTodayForInput(),
-            odeme_tutari: "",
-            odeme_yontemi: "nakit",
-          },
-        ];
-      }
-
-      return prev.filter((_, paymentIndex) => paymentIndex !== index);
-    });
+    setPayments((previous) =>
+      previous.length === 1
+        ? [
+            {
+              odeme_tarihi: getTodayForInput(),
+              odeme_tutari: "",
+              odeme_yontemi: "nakit",
+              session_number: null,
+            },
+          ]
+        : previous.filter((_, paymentIndex) => paymentIndex !== index)
+    );
   }
-
-  function formatPrice(value: number) {
-    return `${value.toLocaleString("tr-TR")} TL`;
-  }
-
-  function odemeYontemiEtiketi(yontem: OdemeYontemi) {
-    if (yontem === "kart") return "Kart";
-    return "Nakit";
-  }
-
-  function durumEtiketi(status: TicketStatus) {
-    if (status === "bekliyor") return "Bekliyor";
-    if (status === "yapildi") return "Yapıldı";
-    if (status === "iptal") return "İptal";
-    return status;
-  }
-
-  const toplamUcretNumber = Number(form.toplam_ucret || 0);
-
-  const toplamAlinanNumber = payments.reduce((total, payment) => {
-    return total + Number(payment.odeme_tutari || 0);
-  }, 0);
-
-  const toplamNakitNumber = payments.reduce((total, payment) => {
-    if (payment.odeme_yontemi !== "nakit") return total;
-    return total + Number(payment.odeme_tutari || 0);
-  }, 0);
-
-  const toplamKartNumber = payments.reduce((total, payment) => {
-    if (payment.odeme_yontemi !== "kart") return total;
-    return total + Number(payment.odeme_tutari || 0);
-  }, 0);
-
-  const toplamKalanNumber = toplamUcretNumber - toplamAlinanNumber;
 
   async function uploadImage() {
     if (!selectedImage) return null;
-
-    if (!studio) {
-      throw new Error("Stüdyo bilgisi bulunamadı.");
-    }
+    if (!studio) throw new Error("Stüdyo bilgisi bulunamadı.");
 
     const supabase = createClient();
     const fileExt = selectedImage.name.split(".").pop() || "jpg";
-    const safeExt = fileExt.toLowerCase();
-    const filePath = `${studio.studio_id}/tickets/${crypto.randomUUID()}.${safeExt}`;
+    const filePath = `${studio.studio_id}/tickets/${crypto.randomUUID()}.${fileExt.toLowerCase()}`;
 
-    const { error: uploadError } = await supabase.storage
+    const { error } = await supabase.storage
       .from("studio-assets")
       .upload(filePath, selectedImage, {
         cacheControl: "3600",
         upsert: false,
       });
 
-    if (uploadError) {
-      throw new Error(uploadError.message);
-    }
-
+    if (error) throw new Error(error.message);
     return filePath;
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
     setSaving(true);
     setErrorMessage("");
     setSuccessMessage("");
 
     try {
-      if (!profile || !studio) {
-        throw new Error("Oturum bulunamadı.");
-      }
-
-      if (!form.musteri_ad_soyad.trim()) {
+      if (!profile || !studio) throw new Error("Oturum bulunamadı.");
+      if (!form.musteri_ad_soyad.trim())
         throw new Error("Müşteri adı soyadı zorunlu.");
-      }
-
-      if (!form.musteri_telefon.trim()) {
+      if (!form.musteri_telefon.trim())
         throw new Error("Müşteri telefonu zorunlu.");
+      if (sessions.length === 0) throw new Error("En az bir seans zorunlu.");
+
+      const invalidSession = sessions.find(
+        (session) => !session.appointment_date
+      );
+      if (invalidSession) {
+        throw new Error(`${invalidSession.session_number}. seans tarihi zorunlu.`);
       }
 
-      if (!form.randevu_tarihi) {
-        throw new Error("Randevu tarihi zorunlu.");
-      }
+      const finalDesignerId = canChooseDesigner
+        ? form.tasarimci_id
+        : profile.id;
+      if (!finalDesignerId) throw new Error("Tasarımcı seçimi zorunlu.");
 
-      if (!form.randevu_saati) {
-        throw new Error("Randevu saati zorunlu.");
-      }
-
-      const finalDesignerId = canChooseDesigner ? form.tasarimci_id : profile.id;
-
-      if (!finalDesignerId) {
-        throw new Error("Tasarımcı seçimi zorunlu.");
-      }
-
-      const toplamUcret = Number(form.toplam_ucret || 0);
-
-      if (!toplamUcret || toplamUcret <= 0) {
+      if (!toplamUcretNumber || toplamUcretNumber <= 0) {
         throw new Error("Toplam ücret sıfırdan büyük olmalı.");
       }
 
+      const firstSession = sessions[0];
       const imageUrl = await uploadImage();
       const supabase = createClient();
 
@@ -370,70 +448,58 @@ export default function YeniBiletPage() {
           paid_date: payment.odeme_tarihi,
           amount: Number(payment.odeme_tutari || 0),
           method: payment.odeme_yontemi,
+          session_number: payment.session_number,
         }))
-        .filter((payment) => {
-          return payment.paid_date && payment.amount > 0;
-        });
+        .filter((payment) => payment.paid_date && payment.amount > 0);
 
-      const { data, error } = await supabase.rpc("create_yeni_bilet_page_ticket", {
-        target_studio_id: studio.studio_id,
-        p_customer_name: form.musteri_ad_soyad.trim(),
-        p_customer_phone: form.musteri_telefon.trim(),
-        p_source: oldSourceToSaas(form.musteri_kaynagi),
-        p_tattoo_date: form.randevu_tarihi,
-        p_appointment_time: form.randevu_saati || null,
-        p_status: form.durum,
-        p_designer_member_id: finalDesignerId,
-        p_artist_member_id: form.dovmeci_id || null,
-        p_price: toplamUcret,
-        p_has_guarantee: form.garanti_kapsaminda,
-        p_image_url: imageUrl,
-        p_designer_note: form.tasarimci_notu.trim() || null,
-        p_payments: validPayments,
-      });
+      const sessionPayload = sessions.map((session) => ({
+        session_number: session.session_number,
+        session_title: session.session_title.trim() || `${session.session_number}. Seans`,
+        appointment_date: session.appointment_date,
+        appointment_time: session.appointment_time || null,
+        artist_member_id: session.artist_member_id || null,
+        status: session.status,
+        planned_amount: Number(session.planned_amount || 0),
+        notes: session.notes.trim() || null,
+      }));
 
-      if (error) {
-        throw new Error(error.message);
-      }
+      const { data, error } = await supabase.rpc(
+        "create_yeni_bilet_page_ticket_v2",
+        {
+          target_studio_id: studio.studio_id,
+          p_customer_name: form.musteri_ad_soyad.trim(),
+          p_customer_phone: form.musteri_telefon.trim(),
+          p_source: oldSourceToSaas(form.musteri_kaynagi),
+          p_tattoo_date: firstSession.appointment_date,
+          p_appointment_time: firstSession.appointment_time || null,
+          p_status: "bekliyor",
+          p_designer_member_id: finalDesignerId,
+          p_artist_member_id: firstSession.artist_member_id || null,
+          p_price: toplamUcretNumber,
+          p_has_guarantee: form.garanti_kapsaminda,
+          p_image_url: imageUrl,
+          p_designer_note: form.tasarimci_notu.trim() || null,
+          p_sessions: sessionPayload,
+          p_payments: validPayments,
+        }
+      );
+
+      if (error) throw new Error(error.message);
 
       const createdTicket = Array.isArray(data)
         ? ((data[0] || null) as CreatedTicketRow | null)
         : ((data || null) as CreatedTicketRow | null);
 
       if (!createdTicket?.ticket_id) {
-        throw new Error("Bilet oluşturuldu ama bilet numarası alınamadı.");
+        throw new Error("Bilet oluşturuldu ancak bilet kimliği alınamadı.");
       }
 
       setSuccessMessage(`${createdTicket.ticket_no} numaralı bilet oluşturuldu.`);
-
-      setForm({
-        musteri_ad_soyad: "",
-        musteri_telefon: "",
-        musteri_kaynagi: "sosyal_medya",
-        randevu_tarihi: getTodayForInput(),
-        randevu_saati: getCurrentTimeForInput(),
-        tasarimci_id: canChooseDesigner ? tasarimcilar[0]?.id || "" : profile.id,
-        dovmeci_id: "",
-        toplam_ucret: "",
-        durum: "bekliyor",
-        garanti_kapsaminda: false,
-        tasarimci_notu: "",
-      });
-
-      setPayments([
-        {
-          odeme_tarihi: getTodayForInput(),
-          odeme_tutari: "",
-          odeme_yontemi: "nakit",
-        },
-      ]);
-
-      setSelectedImage(null);
       router.push(`/biletler/${createdTicket.ticket_id}`);
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Bilet oluşturulamadı.";
-      setErrorMessage(message);
+      setErrorMessage(
+        error instanceof Error ? error.message : "Bilet oluşturulamadı."
+      );
     } finally {
       setSaving(false);
     }
@@ -444,9 +510,6 @@ export default function YeniBiletPage() {
       <main className="min-h-screen elegant-page text-white flex items-center justify-center p-4 md:p-6">
         <div className="rounded-[2rem] elegant-card p-6 md:p-8">
           <h1 className="text-2xl font-bold">Yeni bilet sayfası yükleniyor...</h1>
-          <p className="text-zinc-400 mt-2 text-sm">
-            Tasarımcı ve dövmeci bilgileri hazırlanıyor.
-          </p>
         </div>
       </main>
     );
@@ -455,44 +518,31 @@ export default function YeniBiletPage() {
   return (
     <main className="min-h-screen elegant-page text-white p-4 md:p-6">
       <div className="mx-auto max-w-6xl">
-        <div className="mb-6 md:mb-8">
+        <div className="mb-8">
           <p className="inline-flex rounded-full elegant-badge-gold px-3 py-1 text-xs font-semibold">
             Yeni kayıt
           </p>
-
           <h1 className="text-3xl md:text-4xl font-black mt-4">
             Yeni Bilet Oluştur
           </h1>
-
           <p className="text-zinc-400 mt-2 text-sm md:text-base">
-            Müşteri bilgisi, müşteri kaynağı, randevu tarihi, dövmeci, ödeme
-            yöntemi ve görsel bilgilerini gir.
+            Tek seanslı veya çok seanslı dövme işini aynı bilet altında planla.
           </p>
-
           {profile && (
             <p className="text-zinc-500 mt-2 text-xs md:text-sm">
-              Giriş yapan kullanıcı: {profile.full_name} / {roleLabel(profile.role)}
-            </p>
-          )}
-
-          {studio && (
-            <p className="text-zinc-500 mt-1 text-xs md:text-sm">
-              Aktif stüdyo: {studio.studio_name}
+              Giriş yapan: {profile.full_name} / {roleLabel(profile.role)}
             </p>
           )}
         </div>
 
         {errorMessage && (
-          <div className="rounded-3xl bg-red-500/10 border border-red-500/30 p-4 md:p-5 mb-6">
-            <p className="text-red-200 font-semibold">Hata</p>
-            <p className="text-red-100/80 mt-2 text-sm">{errorMessage}</p>
+          <div className="rounded-3xl bg-red-500/10 border border-red-500/30 p-5 mb-6 text-red-100">
+            {errorMessage}
           </div>
         )}
-
         {successMessage && (
-          <div className="rounded-3xl bg-emerald-500/10 border border-emerald-500/30 p-4 md:p-5 mb-6">
-            <p className="text-emerald-200 font-semibold">Başarılı</p>
-            <p className="text-emerald-100/80 mt-2 text-sm">{successMessage}</p>
+          <div className="rounded-3xl bg-emerald-500/10 border border-emerald-500/30 p-5 mb-6 text-emerald-100">
+            {successMessage}
           </div>
         )}
 
@@ -501,12 +551,8 @@ export default function YeniBiletPage() {
             <h2 className="text-xl md:text-2xl font-black mb-4">
               Müşteri Bilgileri
             </h2>
-
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Müşteri Ad Soyad
-                </label>
+              <Field label="Müşteri Ad Soyad">
                 <input
                   value={form.musteri_ad_soyad}
                   onChange={(event) =>
@@ -514,14 +560,9 @@ export default function YeniBiletPage() {
                   }
                   required
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                  placeholder="Müşteri adı soyadı"
                 />
-              </div>
-
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Telefon
-                </label>
+              </Field>
+              <Field label="Telefon">
                 <input
                   value={form.musteri_telefon}
                   onChange={(event) =>
@@ -529,14 +570,9 @@ export default function YeniBiletPage() {
                   }
                   required
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                  placeholder="05xx xxx xx xx"
                 />
-              </div>
-
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Müşteri Kaynağı
-                </label>
+              </Field>
+              <Field label="Müşteri Kaynağı">
                 <select
                   value={form.musteri_kaynagi}
                   onChange={(event) =>
@@ -550,114 +586,201 @@ export default function YeniBiletPage() {
                   <option value="sosyal_medya">Sosyal medya</option>
                   <option value="kapi">Kapı müşterisi</option>
                 </select>
-                <p className="text-xs text-zinc-500 mt-2">
-                  Dövme sanatçısı net değilse boş bırakabilirsin. Bilet detayından sonradan atanabilir.
-                </p>
-              </div>
+              </Field>
             </div>
           </section>
 
           <section className="rounded-[2rem] elegant-card p-4 md:p-6">
-            <h2 className="text-xl md:text-2xl font-black mb-4">
-              Randevu ve Ekip
-            </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Randevu Tarihi
-                </label>
-                <input
-                  type="date"
-                  value={form.randevu_tarihi}
-                  onChange={(event) =>
-                    updateForm("randevu_tarihi", event.target.value)
-                  }
-                  required
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                />
+            <h2 className="text-xl md:text-2xl font-black mb-4">Tasarımcı</h2>
+            {canChooseDesigner ? (
+              <select
+                value={form.tasarimci_id}
+                onChange={(event) =>
+                  updateForm("tasarimci_id", event.target.value)
+                }
+                required
+                className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+              >
+                <option value="">Tasarımcı seç</option>
+                {tasarimcilar.map((designer) => (
+                  <option key={designer.id} value={designer.id}>
+                    {designer.full_name} / {roleLabel(designer.role)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="rounded-2xl elegant-card-soft p-4">
+                {profile?.full_name} — bilet otomatik olarak sana atanır.
               </div>
+            )}
+          </section>
 
+          <section className="rounded-[2rem] elegant-card p-4 md:p-6">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-5">
               <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Randevu Saati
-                </label>
-                <input
-                  type="time"
-                  value={form.randevu_saati}
-                  onChange={(event) =>
-                    updateForm("randevu_saati", event.target.value)
-                  }
-                  required
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                />
+                <h2 className="text-xl md:text-2xl font-black">Seans Planı</h2>
+                <p className="text-zinc-500 text-sm mt-1">
+                  Tek seanslı işte yalnızca 1. Seans kalır. Uzun işlerde yeni seans ekle.
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={addSession}
+                className="rounded-2xl border border-yellow-400/30 bg-yellow-400/10 px-5 py-3 font-bold text-yellow-200"
+              >
+                + Yeni Seans
+              </button>
+            </div>
 
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Tasarımcı
-                </label>
-                {canChooseDesigner ? (
-                  <select
-                    value={form.tasarimci_id}
-                    onChange={(event) =>
-                      updateForm("tasarimci_id", event.target.value)
-                    }
-                    required
-                    className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                  >
-                    <option value="">Tasarımcı seç</option>
-                    {tasarimcilar.map((tasarimci) => (
-                      <option key={tasarimci.id} value={tasarimci.id}>
-                        {tasarimci.full_name} / {roleLabel(tasarimci.role)}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="rounded-2xl elegant-card-soft px-4 py-4">
-                    <p className="font-semibold">{profile?.full_name}</p>
-                    <p className="text-xs text-zinc-500 mt-1">
-                      Bu bilet otomatik olarak giriş yapan tasarımcıya atanır ve değiştirilemez.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Dövmeci <span className="text-zinc-600">(opsiyonel)</span>
-                </label>
-                <select
-                  value={form.dovmeci_id}
-                  onChange={(event) =>
-                    updateForm("dovmeci_id", event.target.value)
-                  }
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+            <div className="space-y-4">
+              {sessions.map((session) => (
+                <div
+                  key={session.client_key}
+                  className="rounded-3xl elegant-card-soft p-4 md:p-5"
                 >
-                  <option value="">Daha sonra atanacak</option>
-                  {dovmeciler.map((dovmeci) => (
-                    <option key={dovmeci.id} value={dovmeci.id}>
-                      {dovmeci.full_name}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-xs text-zinc-500 mt-2">
-                  Sanatçı net değilse boş bırakabilirsin. Bilet detayından sonradan atanabilir.
-                </p>
-              </div>
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    <div>
+                      <p className="text-lg font-black">
+                        {session.session_number}. Seans
+                      </p>
+                      <p className="text-xs text-zinc-500 mt-1">
+                        {sessionStatusLabel(session.status)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeSession(session.client_key)}
+                      disabled={sessions.length === 1}
+                      className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200 disabled:opacity-40"
+                    >
+                      Seansı Kaldır
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+                    <Field label="Seans Başlığı">
+                      <input
+                        value={session.session_title}
+                        onChange={(event) =>
+                          updateSession(
+                            session.client_key,
+                            "session_title",
+                            event.target.value
+                          )
+                        }
+                        className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                      />
+                    </Field>
+                    <Field label="Tarih">
+                      <input
+                        type="date"
+                        value={session.appointment_date}
+                        onChange={(event) =>
+                          updateSession(
+                            session.client_key,
+                            "appointment_date",
+                            event.target.value
+                          )
+                        }
+                        required
+                        className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                      />
+                    </Field>
+                    <Field label="Saat">
+                      <input
+                        type="time"
+                        value={session.appointment_time}
+                        onChange={(event) =>
+                          updateSession(
+                            session.client_key,
+                            "appointment_time",
+                            event.target.value
+                          )
+                        }
+                        className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                      />
+                    </Field>
+                    <Field label="Dövmeci">
+                      <select
+                        value={session.artist_member_id}
+                        onChange={(event) =>
+                          updateSession(
+                            session.client_key,
+                            "artist_member_id",
+                            event.target.value
+                          )
+                        }
+                        className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                      >
+                        <option value="">Daha sonra atanacak</option>
+                        {dovmeciler.map((artist) => (
+                          <option key={artist.id} value={artist.id}>
+                            {artist.full_name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field label="Seans Durumu">
+                      <select
+                        value={session.status}
+                        onChange={(event) =>
+                          updateSession(
+                            session.client_key,
+                            "status",
+                            event.target.value as SessionStatus
+                          )
+                        }
+                        className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                      >
+                        <option value="planned">Planlandı</option>
+                        <option value="completed">Tamamlandı</option>
+                        <option value="postponed">Ertelendi</option>
+                        <option value="cancelled">İptal Edildi</option>
+                      </select>
+                    </Field>
+                    <Field label="Planlanan Seans Tutarı">
+                      <input
+                        type="number"
+                        min="0"
+                        value={session.planned_amount}
+                        onChange={(event) =>
+                          updateSession(
+                            session.client_key,
+                            "planned_amount",
+                            event.target.value
+                          )
+                        }
+                        className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                        placeholder="Opsiyonel"
+                      />
+                    </Field>
+                    <div className="md:col-span-2">
+                      <Field label="Seans Notu">
+                        <input
+                          value={session.notes}
+                          onChange={(event) =>
+                            updateSession(
+                              session.client_key,
+                              "notes",
+                              event.target.value
+                            )
+                          }
+                          className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           </section>
 
           <section className="rounded-[2rem] elegant-card p-4 md:p-6">
             <h2 className="text-xl md:text-2xl font-black mb-4">
-              Ücret ve Durum
+              Ücret ve Garanti
             </h2>
-
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Toplam Ücret
-                </label>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Field label="Ana Bilet Toplam Ücreti">
                 <input
                   type="number"
                   min="0"
@@ -667,101 +790,56 @@ export default function YeniBiletPage() {
                   }
                   required
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                  placeholder="Örn: 5000"
                 />
-              </div>
-
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Durum
-                </label>
-                <select
-                  value={form.durum}
-                  onChange={(event) =>
-                    updateForm("durum", event.target.value as TicketStatus)
-                  }
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                >
-                  <option value="bekliyor">Bekliyor</option>
-                  <option value="yapildi">Yapıldı</option>
-                  <option value="iptal">İptal</option>
-                </select>
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Garanti Durumu
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateForm("garanti_kapsaminda", !form.garanti_kapsaminda)
-                  }
-                  className={
-                    form.garanti_kapsaminda
-                      ? "w-full rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-4 text-left font-semibold text-emerald-200"
-                      : "w-full rounded-2xl border border-white/10 bg-black/30 px-4 py-4 text-left font-semibold text-zinc-300"
-                  }
-                >
-                  {form.garanti_kapsaminda
-                    ? "Garanti kapsamında"
-                    : "Garanti kapsamında değil"}
-                </button>
-              </div>
+              </Field>
+              <button
+                type="button"
+                onClick={() =>
+                  updateForm(
+                    "garanti_kapsaminda",
+                    !form.garanti_kapsaminda
+                  )
+                }
+                className={
+                  form.garanti_kapsaminda
+                    ? "rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-4 text-left font-semibold text-emerald-200"
+                    : "rounded-2xl border border-white/10 bg-black/30 px-4 py-4 text-left font-semibold text-zinc-300"
+                }
+              >
+                {form.garanti_kapsaminda
+                  ? "Garanti kapsamında"
+                  : "Garanti kapsamında değil"}
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mt-5">
-              <div className="rounded-2xl elegant-card-soft p-4">
-                <p className="text-xs text-zinc-500">Toplam</p>
-                <p className="font-bold mt-1 text-sm md:text-base">
-                  {formatPrice(toplamUcretNumber)}
-                </p>
-              </div>
-
-              <div className="rounded-2xl elegant-card-soft p-4">
-                <p className="text-xs text-zinc-500">Alınan</p>
-                <p className="font-bold mt-1 text-sm md:text-base">
-                  {formatPrice(toplamAlinanNumber)}
-                </p>
-              </div>
-
-              <div className="rounded-2xl elegant-card-soft p-4">
-                <p className="text-xs text-zinc-500">Nakit</p>
-                <p className="font-bold mt-1 text-sm md:text-base">
-                  {formatPrice(toplamNakitNumber)}
-                </p>
-              </div>
-
-              <div className="rounded-2xl elegant-card-soft p-4">
-                <p className="text-xs text-zinc-500">Kart</p>
-                <p className="font-bold mt-1 text-sm md:text-base">
-                  {formatPrice(toplamKartNumber)}
-                </p>
-              </div>
-
-              <div className="rounded-2xl elegant-card-soft p-4 col-span-2 md:col-span-1">
-                <p className="text-xs text-zinc-500">Kalan</p>
-                <p className="font-bold mt-1 text-sm md:text-base">
-                  {formatPrice(toplamKalanNumber)}
-                </p>
-              </div>
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 mt-5">
+              <MiniCard label="Toplam" value={formatPrice(toplamUcretNumber)} />
+              <MiniCard label="Seans Planı" value={formatPrice(toplamPlanlanan)} />
+              <MiniCard label="Alınan" value={formatPrice(toplamAlinan)} />
+              <MiniCard label="Nakit" value={formatPrice(toplamNakit)} />
+              <MiniCard label="Kart" value={formatPrice(toplamKart)} />
+              <MiniCard label="Kalan" value={formatPrice(toplamKalan)} />
             </div>
+
+            {toplamPlanlanan > 0 && toplamPlanlanan !== toplamUcretNumber && (
+              <div className="mt-4 rounded-2xl border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm text-yellow-100">
+                Seanslara dağıtılan toplam {formatPrice(toplamPlanlanan)}, ana bilet toplamı ise {formatPrice(toplamUcretNumber)}. Bu fark genel bakiyeyi bozmaz; finansal gerçek ana bilet toplamıdır.
+              </div>
+            )}
           </section>
 
           <section className="rounded-[2rem] elegant-card p-4 md:p-6">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+            <div className="flex items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-xl md:text-2xl font-black">Ödemeler</h2>
                 <p className="text-zinc-500 text-sm mt-1">
-                  Her ödeme için nakit veya kart seçimi yapabilirsin.
+                  Ödemeyi genel bilete veya belirli bir seansa bağlayabilirsin.
                 </p>
               </div>
-
               <button
                 type="button"
                 onClick={addPayment}
-                className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-semibold hover:bg-white/10 transition"
+                className="rounded-2xl border border-white/10 px-4 py-3 font-semibold"
               >
                 Ödeme Ekle
               </button>
@@ -771,26 +849,19 @@ export default function YeniBiletPage() {
               {payments.map((payment, index) => (
                 <div
                   key={index}
-                  className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-3xl elegant-card-soft p-4"
+                  className="grid grid-cols-1 md:grid-cols-5 gap-3 rounded-3xl elegant-card-soft p-4"
                 >
-                  <div>
-                    <label className="block text-sm text-zinc-400 mb-2">
-                      Ödeme Tarihi
-                    </label>
+                  <Field label="Ödeme Tarihi">
                     <input
                       type="date"
                       value={payment.odeme_tarihi}
                       onChange={(event) =>
                         updatePayment(index, "odeme_tarihi", event.target.value)
                       }
-                      className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+                      className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
                     />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm text-zinc-400 mb-2">
-                      Ödeme Tutarı
-                    </label>
+                  </Field>
+                  <Field label="Tutar">
                     <input
                       type="number"
                       min="0"
@@ -798,15 +869,10 @@ export default function YeniBiletPage() {
                       onChange={(event) =>
                         updatePayment(index, "odeme_tutari", event.target.value)
                       }
-                      className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                      placeholder="Örn: 1000"
+                      className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
                     />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm text-zinc-400 mb-2">
-                      Ödeme Yöntemi
-                    </label>
+                  </Field>
+                  <Field label="Yöntem">
                     <select
                       value={payment.odeme_yontemi}
                       onChange={(event) =>
@@ -816,33 +882,43 @@ export default function YeniBiletPage() {
                           event.target.value as OdemeYontemi
                         )
                       }
-                      className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+                      className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
                     >
                       <option value="nakit">Nakit</option>
                       <option value="kart">Kart</option>
                     </select>
-                  </div>
-
+                  </Field>
+                  <Field label="Bağlı Olduğu Yer">
+                    <select
+                      value={payment.session_number ?? ""}
+                      onChange={(event) =>
+                        updatePayment(
+                          index,
+                          "session_number",
+                          event.target.value ? Number(event.target.value) : null
+                        )
+                      }
+                      className="w-full rounded-2xl elegant-input px-4 py-3 text-white"
+                    >
+                      <option value="">Genel bilet ödemesi</option>
+                      {sessions.map((session) => (
+                        <option
+                          key={session.client_key}
+                          value={session.session_number}
+                        >
+                          {session.session_number}. Seans
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
                   <div className="flex items-end">
                     <button
                       type="button"
                       onClick={() => removePayment(index)}
-                      className="w-full rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-4 font-semibold text-red-200 hover:bg-red-500/20 transition"
+                      className="w-full rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-200"
                     >
-                      Ödemeyi Kaldır
+                      Kaldır
                     </button>
-                  </div>
-
-                  <div className="md:col-span-4">
-                    <p className="text-xs text-zinc-500">
-                      Ödeme #{index + 1}: {" "}
-                      <span className="text-zinc-300 font-semibold">
-                        {payment.odeme_tutari
-                          ? formatPrice(Number(payment.odeme_tutari || 0))
-                          : "Tutar girilmedi"}
-                      </span>{" "}
-                      / {odemeYontemiEtiketi(payment.odeme_yontemi)}
-                    </p>
                   </div>
                 </div>
               ))}
@@ -853,13 +929,8 @@ export default function YeniBiletPage() {
             <h2 className="text-xl md:text-2xl font-black mb-4">
               Görsel ve Not
             </h2>
-
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Dövme Görseli
-                </label>
-
+              <Field label="Dövme Görseli">
                 <input
                   type="file"
                   accept="image/*"
@@ -868,19 +939,8 @@ export default function YeniBiletPage() {
                   }
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
                 />
-
-                {selectedImage && (
-                  <p className="text-zinc-500 text-sm mt-2">
-                    Seçilen dosya: {selectedImage.name}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-sm text-zinc-400 mb-2">
-                  Tasarımcı Notu
-                </label>
-
+              </Field>
+              <Field label="Tasarımcı Notu">
                 <textarea
                   value={form.tasarimci_notu}
                   onChange={(event) =>
@@ -888,24 +948,22 @@ export default function YeniBiletPage() {
                   }
                   rows={5}
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white resize-none"
-                  placeholder="Dövme, müşteri veya randevu hakkında not..."
                 />
-              </div>
+              </Field>
             </div>
           </section>
 
           <div className="flex flex-col md:flex-row gap-3 md:justify-end">
             <a
               href="/biletler"
-              className="rounded-2xl border border-white/10 bg-white/5 px-6 py-4 text-center font-semibold text-zinc-300 hover:bg-white/10 hover:text-white transition"
+              className="rounded-2xl border border-white/10 px-6 py-4 text-center font-semibold"
             >
               Vazgeç
             </a>
-
             <button
               type="submit"
               disabled={saving}
-              className="rounded-2xl elegant-button-gold px-8 py-4 font-black transition disabled:opacity-50 disabled:cursor-not-allowed"
+              className="rounded-2xl elegant-button-gold px-8 py-4 font-black disabled:opacity-50"
             >
               {saving ? "Bilet oluşturuluyor..." : "Bileti Oluştur"}
             </button>
@@ -913,5 +971,29 @@ export default function YeniBiletPage() {
         </form>
       </div>
     </main>
+  );
+}
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <label className="block text-sm text-zinc-400 mb-2">{label}</label>
+      {children}
+    </div>
+  );
+}
+
+function MiniCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-2xl elegant-card-soft p-4">
+      <p className="text-xs text-zinc-500">{label}</p>
+      <p className="font-bold mt-1">{value}</p>
+    </div>
   );
 }
