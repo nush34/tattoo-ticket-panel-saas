@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState, type ReactNode } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "../../lib/supabase/client";
 import {
@@ -11,9 +10,7 @@ import {
 } from "../../lib/saas/studio";
 
 type StaffRole = "artist" | "designer";
-type BasisType = "completed_session" | "ticket_payment";
-type CalculationType = "percent" | "fixed";
-type EntryStatus = "pending" | "paid" | "cancelled";
+type RoleFilter = "all" | StaffRole;
 
 type StaffMember = {
   member_id: string;
@@ -25,14 +22,10 @@ type StaffMember = {
 
 type CommissionRule = {
   id: string;
-  name: string;
   staff_role: StaffRole;
   member_id: string | null;
   member_name: string | null;
-  basis: BasisType;
-  calculation_type: CalculationType;
-  rate: number | string;
-  payment_method: "nakit" | "kart" | null;
+  percentage: number | string;
   effective_from: string;
   effective_to: string | null;
   is_active: boolean;
@@ -40,59 +33,110 @@ type CommissionRule = {
   updated_at: string;
 };
 
-type CommissionEntry = {
-  id: string;
-  rule_id: string;
-  rule_name: string;
+type CommissionResult = {
+  staff_role: StaffRole;
   member_id: string;
   member_name: string;
-  staff_role: StaffRole;
-  source_type: "session" | "payment";
-  source_id: string;
-  ticket_id: string;
-  ticket_no: string;
-  session_id: string | null;
-  session_number: number | string | null;
-  payment_id: string | null;
-  base_amount: number | string;
-  commission_amount: number | string;
-  status: EntryStatus;
-  earned_at: string;
-  paid_at: string | null;
-  commission_payment_id: string | null;
+  completed_work_count: number | string;
+  sales_total: number | string;
+  commission_total: number | string;
+  applied_percentages: Array<number | string>;
+  no_rule_work_count: number | string;
 };
 
-type CommissionPayment = {
-  id: string;
+type CommissionSummary = {
+  completed_work_count: number | string;
+  sales_total: number | string;
+  commission_total: number | string;
+  no_rule_work_count: number | string;
+};
+
+type CommissionWork = {
+  ticket_id: string;
+  ticket_no: string;
+  customer_name: string | null;
+  ticket_date: string;
+  staff_role: StaffRole;
   member_id: string;
   member_name: string;
-  amount: number | string;
-  payment_date: string;
-  note: string | null;
-  created_at: string;
+  sales_amount: number | string;
+  percentage: number | string | null;
+  commission_amount: number | string;
+  has_rule: boolean;
 };
 
 type CommissionDashboard = {
   staff: StaffMember[];
   rules: CommissionRule[];
-  entries: CommissionEntry[];
-  payments: CommissionPayment[];
+  results: CommissionResult[];
+  works: CommissionWork[];
+  summary: CommissionSummary;
 };
 
 function getTodayForInput() {
   const now = new Date();
   const offset = now.getTimezoneOffset() * 60_000;
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+
+  return new Date(now.getTime() - offset)
+    .toISOString()
+    .slice(0, 10);
 }
 
 function getFirstDayOfMonth() {
   const now = new Date();
-  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  const first = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    1
+  );
   const offset = first.getTimezoneOffset() * 60_000;
-  return new Date(first.getTime() - offset).toISOString().slice(0, 10);
+
+  return new Date(first.getTime() - offset)
+    .toISOString()
+    .slice(0, 10);
 }
 
-function formatCurrency(value: number | string | null | undefined) {
+function getPreviousMonthRange() {
+  const now = new Date();
+  const first = new Date(
+    now.getFullYear(),
+    now.getMonth() - 1,
+    1
+  );
+  const last = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    0
+  );
+
+  const firstOffset =
+    first.getTimezoneOffset() * 60_000;
+  const lastOffset =
+    last.getTimezoneOffset() * 60_000;
+
+  return {
+    start: new Date(first.getTime() - firstOffset)
+      .toISOString()
+      .slice(0, 10),
+    end: new Date(last.getTime() - lastOffset)
+      .toISOString()
+      .slice(0, 10),
+  };
+}
+
+function getFirstDayOfYear() {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), 0, 1);
+  const offset = first.getTimezoneOffset() * 60_000;
+
+  return new Date(first.getTime() - offset)
+    .toISOString()
+    .slice(0, 10);
+}
+
+function formatCurrency(
+  value: number | string | null | undefined
+) {
   return new Intl.NumberFormat("tr-TR", {
     style: "currency",
     currency: "TRY",
@@ -101,11 +145,14 @@ function formatCurrency(value: number | string | null | undefined) {
 }
 
 function formatDate(value?: string | null) {
-  if (!value) return "-";
+  if (!value) return "Süresiz";
+
   const clean = value.slice(0, 10);
   const date = new Date(`${clean}T12:00:00`);
 
-  if (Number.isNaN(date.getTime())) return clean;
+  if (Number.isNaN(date.getTime())) {
+    return clean;
+  }
 
   return date.toLocaleDateString("tr-TR", {
     day: "2-digit",
@@ -118,90 +165,154 @@ function roleLabel(role: StaffRole) {
   return role === "artist" ? "Dövmeci" : "Tasarımcı";
 }
 
-function basisLabel(basis: BasisType) {
-  return basis === "completed_session"
-    ? "Tamamlanan Seans"
-    : "Tahsil Edilen Ödeme";
-}
+function percentageLabel(
+  values: Array<number | string>
+) {
+  const unique = Array.from(
+    new Set(
+      (values || []).map((value) =>
+        Number(value || 0)
+      )
+    )
+  );
 
-function calculationLabel(rule: CommissionRule) {
-  if (rule.calculation_type === "percent") {
-    return `%${Number(rule.rate || 0).toLocaleString("tr-TR")}`;
-  }
+  if (unique.length === 0) return "Kural yok";
 
-  return formatCurrency(rule.rate);
-}
-
-function entryStatusLabel(status: EntryStatus) {
-  if (status === "paid") return "Ödendi";
-  if (status === "cancelled") return "İptal";
-  return "Bekliyor";
-}
-
-function entryStatusClass(status: EntryStatus) {
-  if (status === "paid") {
-    return "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
-  }
-
-  if (status === "cancelled") {
-    return "border-red-500/30 bg-red-500/10 text-red-200";
-  }
-
-  return "border-yellow-400/30 bg-yellow-400/10 text-yellow-200";
+  return unique
+    .map(
+      (value) =>
+        `%${value.toLocaleString("tr-TR", {
+          maximumFractionDigits: 2,
+        })}`
+    )
+    .join(" / ");
 }
 
 export default function PersonelPrimleriPage() {
   const router = useRouter();
 
-  const [studio, setStudio] = useState<CurrentStudio | null>(null);
-  const [addonEnabled, setAddonEnabled] = useState<boolean | null>(null);
-  const [dashboard, setDashboard] = useState<CommissionDashboard>({
-    staff: [],
-    rules: [],
-    entries: [],
-    payments: [],
-  });
+  const [studio, setStudio] =
+    useState<CurrentStudio | null>(null);
 
-  const [ruleName, setRuleName] = useState("Dövmeci Seans Primi");
-  const [staffRole, setStaffRole] = useState<StaffRole>("artist");
-  const [memberId, setMemberId] = useState("");
-  const [calculationType, setCalculationType] =
-    useState<CalculationType>("percent");
-  const [rate, setRate] = useState("40");
-  const [paymentMethod, setPaymentMethod] = useState<"" | "nakit" | "kart">(
-    ""
-  );
-  const [effectiveFrom, setEffectiveFrom] = useState(getFirstDayOfMonth());
-  const [effectiveTo, setEffectiveTo] = useState("");
+  const [addonEnabled, setAddonEnabled] =
+    useState<boolean | null>(null);
 
-  const [entryFilter, setEntryFilter] = useState<"all" | EntryStatus>("all");
-  const [memberFilter, setMemberFilter] = useState("all");
+  const [staff, setStaff] =
+    useState<StaffMember[]>([]);
+
+  const [rules, setRules] =
+    useState<CommissionRule[]>([]);
+
+  const [results, setResults] =
+    useState<CommissionResult[]>([]);
+
+  const [works, setWorks] =
+    useState<CommissionWork[]>([]);
+
+  const [summary, setSummary] =
+    useState<CommissionSummary>({
+      completed_work_count: 0,
+      sales_total: 0,
+      commission_total: 0,
+      no_rule_work_count: 0,
+    });
+
+  const [ruleRole, setRuleRole] =
+    useState<StaffRole>("artist");
+
+  const [ruleMemberId, setRuleMemberId] =
+    useState("");
+
+  const [rulePercentage, setRulePercentage] =
+    useState("40");
+
+  const [ruleStart, setRuleStart] =
+    useState(getFirstDayOfMonth());
+
+  const [ruleEnd, setRuleEnd] =
+    useState("");
+
+  const [editingRuleId, setEditingRuleId] =
+    useState<string | null>(null);
+
+  const [filterStart, setFilterStart] =
+    useState(getFirstDayOfMonth());
+
+  const [filterEnd, setFilterEnd] =
+    useState(getTodayForInput());
+
+  const [filterRole, setFilterRole] =
+    useState<RoleFilter>("all");
+
+  const [filterMemberId, setFilterMemberId] =
+    useState("");
 
   const [loading, setLoading] = useState(true);
+  const [calculating, setCalculating] =
+    useState(false);
   const [saving, setSaving] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+
+  const [errorMessage, setErrorMessage] =
+    useState("");
+
+  const [successMessage, setSuccessMessage] =
+    useState("");
 
   useEffect(() => {
-    loadPage();
+    loadInitialPage();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    if (staffRole === "artist") {
-      setRuleName("Dövmeci Seans Primi");
-      setPaymentMethod("");
-    } else {
-      setRuleName("Tasarımcı Tahsilat Primi");
-    }
-    setMemberId("");
-  }, [staffRole]);
+  const ruleStaff = useMemo(
+    () =>
+      staff.filter(
+        (member) => member.role === ruleRole
+      ),
+    [staff, ruleRole]
+  );
 
-  async function loadPage() {
+  const filteredStaff = useMemo(() => {
+    if (filterRole === "all") return staff;
+
+    return staff.filter(
+      (member) => member.role === filterRole
+    );
+  }, [staff, filterRole]);
+
+  useEffect(() => {
+    if (
+      ruleMemberId &&
+      !ruleStaff.some(
+        (member) =>
+          member.member_id === ruleMemberId
+      )
+    ) {
+      setRuleMemberId("");
+    }
+  }, [ruleRole, ruleMemberId, ruleStaff]);
+
+  useEffect(() => {
+    if (
+      filterMemberId &&
+      !filteredStaff.some(
+        (member) =>
+          member.member_id === filterMemberId
+      )
+    ) {
+      setFilterMemberId("");
+    }
+  }, [
+    filterRole,
+    filterMemberId,
+    filteredStaff,
+  ]);
+
+  async function loadInitialPage() {
     setLoading(true);
     setErrorMessage("");
 
-    const currentStudio = await getCurrentStudio();
+    const currentStudio =
+      await getCurrentStudio();
 
     if (!currentStudio) {
       router.replace("/login");
@@ -209,8 +320,10 @@ export default function PersonelPrimleriPage() {
     }
 
     if (
-      currentStudio.studio_status === "suspended" ||
-      currentStudio.studio_status === "cancelled"
+      currentStudio.studio_status ===
+        "suspended" ||
+      currentStudio.studio_status ===
+        "cancelled"
     ) {
       router.replace("/abonelik");
       return;
@@ -220,26 +333,32 @@ export default function PersonelPrimleriPage() {
       currentStudio.role !== "owner" &&
       currentStudio.role !== "admin"
     ) {
-      router.replace(getPanelPathByRole(currentStudio.role));
+      router.replace(
+        getPanelPathByRole(currentStudio.role)
+      );
       return;
     }
 
     setStudio(currentStudio);
 
     const supabase = createClient();
-    const { data: licenseData, error: licenseError } = await supabase.rpc(
-      "has_my_addon",
-      { p_addon_code: "staff_commissions" }
-    );
 
-    if (licenseError) {
-      setErrorMessage(licenseError.message);
+    const {
+      data: addonData,
+      error: addonError,
+    } = await supabase.rpc("has_my_addon", {
+      p_addon_code: "staff_commissions",
+    });
+
+    if (addonError) {
+      setErrorMessage(addonError.message);
       setAddonEnabled(false);
       setLoading(false);
       return;
     }
 
-    const enabled = Boolean(licenseData);
+    const enabled = Boolean(addonData);
+
     setAddonEnabled(enabled);
 
     if (!enabled) {
@@ -247,64 +366,236 @@ export default function PersonelPrimleriPage() {
       return;
     }
 
-    const { data, error } = await supabase.rpc("get_commission_dashboard", {
-      target_studio_id: currentStudio.studio_id,
-    });
+    await calculateDashboard(
+      currentStudio,
+      filterStart,
+      filterEnd,
+      filterRole,
+      filterMemberId
+    );
 
-    if (error) {
-      setErrorMessage(error.message);
-      setLoading(false);
-      return;
-    }
-
-    const loaded = (data || {}) as CommissionDashboard;
-    setDashboard({
-      staff: Array.isArray(loaded.staff) ? loaded.staff : [],
-      rules: Array.isArray(loaded.rules) ? loaded.rules : [],
-      entries: Array.isArray(loaded.entries) ? loaded.entries : [],
-      payments: Array.isArray(loaded.payments) ? loaded.payments : [],
-    });
     setLoading(false);
   }
 
-  async function createRule(event: FormEvent<HTMLFormElement>) {
+  async function calculateDashboard(
+    currentStudio: CurrentStudio,
+    startDate: string,
+    endDate: string,
+    role: RoleFilter,
+    memberId: string
+  ) {
+    setCalculating(true);
+    setErrorMessage("");
+
+    const supabase = createClient();
+
+    const {
+      data,
+      error,
+    } = await supabase.rpc(
+      "get_commission_percentage_dashboard",
+      {
+        target_studio_id:
+          currentStudio.studio_id,
+        p_start_date: startDate,
+        p_end_date: endDate,
+        p_staff_role:
+          role === "all" ? null : role,
+        p_member_id: memberId || null,
+      }
+    );
+
+    if (error) {
+      setErrorMessage(error.message);
+      setCalculating(false);
+      return;
+    }
+
+    const dashboard =
+      (data || {}) as Partial<CommissionDashboard>;
+
+    setStaff(
+      Array.isArray(dashboard.staff)
+        ? dashboard.staff
+        : []
+    );
+
+    setRules(
+      Array.isArray(dashboard.rules)
+        ? dashboard.rules
+        : []
+    );
+
+    setResults(
+      Array.isArray(dashboard.results)
+        ? dashboard.results
+        : []
+    );
+
+    setWorks(
+      Array.isArray(dashboard.works)
+        ? dashboard.works
+        : []
+    );
+
+    setSummary({
+      completed_work_count: Number(
+        dashboard.summary
+          ?.completed_work_count || 0
+      ),
+      sales_total: Number(
+        dashboard.summary?.sales_total || 0
+      ),
+      commission_total: Number(
+        dashboard.summary
+          ?.commission_total || 0
+      ),
+      no_rule_work_count: Number(
+        dashboard.summary
+          ?.no_rule_work_count || 0
+      ),
+    });
+
+    setCalculating(false);
+  }
+
+  async function refreshDashboard() {
+    if (!studio) return;
+
+    await calculateDashboard(
+      studio,
+      filterStart,
+      filterEnd,
+      filterRole,
+      filterMemberId
+    );
+  }
+
+  function resetRuleForm() {
+    setEditingRuleId(null);
+    setRuleRole("artist");
+    setRuleMemberId("");
+    setRulePercentage("40");
+    setRuleStart(getFirstDayOfMonth());
+    setRuleEnd("");
+  }
+
+  function startEditRule(
+    rule: CommissionRule
+  ) {
+    setErrorMessage("");
+    setSuccessMessage("");
+
+    setEditingRuleId(rule.id);
+    setRuleRole(rule.staff_role);
+    setRuleMemberId(rule.member_id || "");
+    setRulePercentage(
+      String(Number(rule.percentage || 0))
+    );
+    setRuleStart(
+      rule.effective_from?.slice(0, 10) ||
+        getFirstDayOfMonth()
+    );
+    setRuleEnd(
+      rule.effective_to?.slice(0, 10) || ""
+    );
+
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
+  }
+
+  async function saveRule(
+    event: FormEvent<HTMLFormElement>
+  ) {
     event.preventDefault();
+
     if (!studio) return;
 
     setSaving(true);
     setErrorMessage("");
     setSuccessMessage("");
 
-    const basis: BasisType =
-      staffRole === "artist" ? "completed_session" : "ticket_payment";
+    const percentage =
+      Number(rulePercentage || 0);
 
-    const supabase = createClient();
-    const { error } = await supabase.rpc("create_commission_rule", {
-      target_studio_id: studio.studio_id,
-      p_name: ruleName,
-      p_staff_role: staffRole,
-      p_member_id: memberId || null,
-      p_basis: basis,
-      p_calculation_type: calculationType,
-      p_rate: Number(rate || 0),
-      p_payment_method:
-        staffRole === "designer" && paymentMethod ? paymentMethod : null,
-      p_effective_from: effectiveFrom || getTodayForInput(),
-      p_effective_to: effectiveTo || null,
-    });
-
-    if (error) {
-      setErrorMessage(error.message);
+    if (
+      Number.isNaN(percentage) ||
+      percentage < 0 ||
+      percentage > 100
+    ) {
+      setErrorMessage(
+        "Prim yüzdesi 0 ile 100 arasında olmalıdır."
+      );
       setSaving(false);
       return;
     }
 
-    setSuccessMessage("Prim kuralı oluşturuldu.");
+    const supabase = createClient();
+
+    if (editingRuleId) {
+      const {
+        error,
+      } = await supabase.rpc(
+        "update_commission_percentage_rule",
+        {
+          p_rule_id: editingRuleId,
+          p_member_id:
+            ruleMemberId || null,
+          p_percentage: percentage,
+          p_effective_from: ruleStart,
+          p_effective_to:
+            ruleEnd || null,
+        }
+      );
+
+      if (error) {
+        setErrorMessage(error.message);
+        setSaving(false);
+        return;
+      }
+
+      setSuccessMessage(
+        "Prim kuralı güncellendi."
+      );
+    } else {
+      const {
+        error,
+      } = await supabase.rpc(
+        "create_commission_percentage_rule",
+        {
+          target_studio_id:
+            studio.studio_id,
+          p_staff_role: ruleRole,
+          p_member_id:
+            ruleMemberId || null,
+          p_percentage: percentage,
+          p_effective_from: ruleStart,
+          p_effective_to:
+            ruleEnd || null,
+        }
+      );
+
+      if (error) {
+        setErrorMessage(error.message);
+        setSaving(false);
+        return;
+      }
+
+      setSuccessMessage(
+        "Prim kuralı oluşturuldu."
+      );
+    }
+
+    resetRuleForm();
     setSaving(false);
-    await loadPage();
+    await refreshDashboard();
   }
 
-  async function recalculate() {
+  async function toggleRule(
+    rule: CommissionRule
+  ) {
     if (!studio) return;
 
     setSaving(true);
@@ -312,30 +603,16 @@ export default function PersonelPrimleriPage() {
     setSuccessMessage("");
 
     const supabase = createClient();
-    const { data, error } = await supabase.rpc("recalculate_commissions", {
-      target_studio_id: studio.studio_id,
-    });
 
-    if (error) {
-      setErrorMessage(error.message);
-      setSaving(false);
-      return;
-    }
-
-    setSuccessMessage(`${Number(data || 0)} prim kaydı yeniden hesaplandı.`);
-    setSaving(false);
-    await loadPage();
-  }
-
-  async function toggleRule(rule: CommissionRule) {
-    setSaving(true);
-    setErrorMessage("");
-
-    const supabase = createClient();
-    const { error } = await supabase.rpc("set_commission_rule_active", {
-      p_rule_id: rule.id,
-      p_is_active: !rule.is_active,
-    });
+    const {
+      error,
+    } = await supabase.rpc(
+      "set_commission_percentage_rule_active",
+      {
+        p_rule_id: rule.id,
+        p_is_active: !rule.is_active,
+      }
+    );
 
     if (error) {
       setErrorMessage(error.message);
@@ -344,123 +621,39 @@ export default function PersonelPrimleriPage() {
     }
 
     setSuccessMessage(
-      rule.is_active ? "Prim kuralı pasif yapıldı." : "Prim kuralı aktif edildi."
+      rule.is_active
+        ? "Prim kuralı pasif yapıldı."
+        : "Prim kuralı aktif edildi."
     );
+
     setSaving(false);
-    await loadPage();
+    await refreshDashboard();
   }
 
-  async function payMember(member: StaffMember, entries: CommissionEntry[]) {
-    if (!studio || entries.length === 0) return;
-
-    const total = entries.reduce(
-      (sum, entry) => sum + Number(entry.commission_amount || 0),
-      0
-    );
-
-    const note = window.prompt(
-      `${member.full_name} için ${formatCurrency(total)} prim ödenecek. Açıklama:`,
-      "Aylık prim ödemesi"
-    );
-
-    if (note === null) return;
-
-    const confirmed = window.confirm(
-      `${member.full_name} adına ${formatCurrency(total)} prim ödemesi kaydedilsin mi?`
-    );
-
-    if (!confirmed) return;
-
-    setSaving(true);
-    setErrorMessage("");
-    setSuccessMessage("");
-
-    const supabase = createClient();
-    const { error } = await supabase.rpc("pay_member_commissions", {
-      target_studio_id: studio.studio_id,
-      p_member_id: member.member_id,
-      p_entry_ids: entries.map((entry) => entry.id),
-      p_payment_date: getTodayForInput(),
-      p_note: note || null,
-    });
-
-    if (error) {
-      setErrorMessage(error.message);
-      setSaving(false);
-      return;
-    }
-
-    setSuccessMessage("Prim ödemesi kaydedildi.");
-    setSaving(false);
-    await loadPage();
+  function applyThisMonth() {
+    setFilterStart(getFirstDayOfMonth());
+    setFilterEnd(getTodayForInput());
   }
 
-  const selectableStaff = useMemo(
-    () => dashboard.staff.filter((member) => member.role === staffRole),
-    [dashboard.staff, staffRole]
-  );
+  function applyPreviousMonth() {
+    const range = getPreviousMonthRange();
 
-  const pendingByMember = useMemo(() => {
-    return dashboard.staff
-      .map((member) => {
-        const entries = dashboard.entries.filter(
-          (entry) =>
-            entry.member_id === member.member_id && entry.status === "pending"
-        );
-        const total = entries.reduce(
-          (sum, entry) => sum + Number(entry.commission_amount || 0),
-          0
-        );
+    setFilterStart(range.start);
+    setFilterEnd(range.end);
+  }
 
-        return { member, entries, total };
-      })
-      .filter((group) => group.entries.length > 0)
-      .sort((a, b) => b.total - a.total);
-  }, [dashboard.entries, dashboard.staff]);
-
-  const filteredEntries = useMemo(() => {
-    return dashboard.entries.filter((entry) => {
-      if (entryFilter !== "all" && entry.status !== entryFilter) return false;
-      if (memberFilter !== "all" && entry.member_id !== memberFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [dashboard.entries, entryFilter, memberFilter]);
-
-  const summary = useMemo(() => {
-    const pending = dashboard.entries
-      .filter((entry) => entry.status === "pending")
-      .reduce(
-        (sum, entry) => sum + Number(entry.commission_amount || 0),
-        0
-      );
-
-    const paid = dashboard.entries
-      .filter((entry) => entry.status === "paid")
-      .reduce(
-        (sum, entry) => sum + Number(entry.commission_amount || 0),
-        0
-      );
-
-    const monthStart = getFirstDayOfMonth();
-    const monthPaid = dashboard.payments
-      .filter((payment) => payment.payment_date >= monthStart)
-      .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-
-    return {
-      activeRules: dashboard.rules.filter((rule) => rule.is_active).length,
-      pending,
-      paid,
-      monthPaid,
-    };
-  }, [dashboard.entries, dashboard.payments, dashboard.rules]);
+  function applyThisYear() {
+    setFilterStart(getFirstDayOfYear());
+    setFilterEnd(getTodayForInput());
+  }
 
   if (loading) {
     return (
       <main className="min-h-screen elegant-page p-4 text-white md:p-6">
-        <div className="mx-auto max-w-7xl rounded-[2rem] elegant-card p-6">
-          Personel prim sistemi yükleniyor...
+        <div className="mx-auto max-w-7xl">
+          <div className="rounded-[2rem] elegant-card p-6">
+            Personel Prim Sistemi yükleniyor...
+          </div>
         </div>
       </main>
     );
@@ -469,22 +662,18 @@ export default function PersonelPrimleriPage() {
   if (addonEnabled === false) {
     return (
       <main className="min-h-screen elegant-page p-4 text-white md:p-6">
-        <div className="mx-auto max-w-4xl rounded-[2rem] elegant-card p-6 md:p-10">
-          <div className="text-4xl">💰</div>
-          <p className="mt-5 inline-flex rounded-full elegant-badge-gold px-3 py-1 text-xs font-semibold">
-            Ücretli Eklenti
-          </p>
-          <h1 className="mt-4 text-3xl font-black">Personel Prim Sistemi</h1>
-          <p className="mt-4 text-zinc-400">
-            Dövmeci ve tasarımcı primlerini gerçek seans ve ödeme kayıtlarından
-            hesaplar.
-          </p>
-          <Link
-            href="/eklentiler"
-            className="mt-7 inline-flex rounded-2xl elegant-button-gold px-6 py-4 font-black"
-          >
-            Eklenti Mağazasına Git
-          </Link>
+        <div className="mx-auto max-w-4xl">
+          <section className="rounded-[2rem] elegant-card p-6 md:p-10">
+            <div className="text-3xl">🔒</div>
+
+            <h1 className="mt-4 text-3xl font-black">
+              Personel Prim Sistemi
+            </h1>
+
+            <p className="mt-3 text-zinc-400">
+              Bu eklenti hesabında aktif değil.
+            </p>
+          </section>
         </div>
       </main>
     );
@@ -497,254 +686,296 @@ export default function PersonelPrimleriPage() {
           <p className="inline-flex rounded-full elegant-badge-gold px-3 py-1 text-xs font-semibold">
             Premium Eklenti
           </p>
+
           <h1 className="mt-4 text-3xl font-black md:text-4xl">
             Personel Prim Sistemi
           </h1>
-          <p className="mt-3 max-w-3xl text-zinc-400">
-            Dövmeci primini tamamlanan seans tutarından, tasarımcı primini ise
-            gerçek tahsilat kayıtlarından otomatik hesapla.
+
+          <p className="mt-3 max-w-4xl text-sm leading-7 text-zinc-400 md:text-base">
+            Dövmeci ve tasarımcı primlerini,
+            seçtiğin tarih aralığındaki tamamlanmış
+            satışlar üzerinden yüzde olarak hesapla.
           </p>
         </header>
 
         {errorMessage ? (
-          <MessageBox type="error" text={errorMessage} />
+          <div className="mb-6 rounded-3xl border border-red-500/30 bg-red-500/10 p-5">
+            <p className="font-bold text-red-200">
+              Hata
+            </p>
+            <p className="mt-2 text-sm text-red-100/80">
+              {errorMessage}
+            </p>
+          </div>
         ) : null}
+
         {successMessage ? (
-          <MessageBox type="success" text={successMessage} />
+          <div className="mb-6 rounded-3xl border border-emerald-500/30 bg-emerald-500/10 p-5">
+            <p className="font-bold text-emerald-200">
+              Başarılı
+            </p>
+            <p className="mt-2 text-sm text-emerald-100/80">
+              {successMessage}
+            </p>
+          </div>
         ) : null}
 
-        <section className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <SummaryCard
-            label="Aktif Prim Kuralı"
-            value={String(summary.activeRules)}
-          />
-          <SummaryCard
-            label="Bekleyen Prim"
-            value={formatCurrency(summary.pending)}
-          />
-          <SummaryCard
-            label="Toplam Ödenen"
-            value={formatCurrency(summary.paid)}
-          />
-          <SummaryCard
-            label="Bu Ay Ödenen"
-            value={formatCurrency(summary.monthPaid)}
-          />
-        </section>
-
-        <section className="mb-8 grid gap-6 xl:grid-cols-[1fr_1.2fr]">
+        <section className="mb-8 grid gap-6 xl:grid-cols-[0.9fr_1.1fr]">
           <form
-            onSubmit={createRule}
+            onSubmit={saveRule}
             className="rounded-[2rem] elegant-card p-5 md:p-6"
           >
-            <h2 className="text-xl font-black md:text-2xl">
-              Yeni Prim Kuralı
-            </h2>
-            <p className="mt-1 text-sm text-zinc-500">
-              Personel seçmezsen kural aynı roldeki tüm personele uygulanır.
-            </p>
+            <div>
+              <h2 className="text-xl font-black md:text-2xl">
+                {editingRuleId
+                  ? "Prim Kuralını Düzenle"
+                  : "Prim Kuralı Oluştur"}
+              </h2>
+
+              <p className="mt-2 text-sm leading-6 text-zinc-500">
+                Personel seçmezsen oran, seçilen
+                roldeki tüm personele uygulanır.
+                Kişiye özel kural varsa grup
+                kuralının önüne geçer.
+              </p>
+            </div>
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <Field label="Kural Adı">
-                  <input
-                    required
-                    value={ruleName}
-                    onChange={(event) => setRuleName(event.target.value)}
-                    className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                  />
-                </Field>
-              </div>
-
-              <Field label="Personel Rolü">
+              <Field label="Personel Türü">
                 <select
-                  value={staffRole}
+                  value={ruleRole}
+                  disabled={Boolean(
+                    editingRuleId
+                  )}
                   onChange={(event) =>
-                    setStaffRole(event.target.value as StaffRole)
+                    setRuleRole(
+                      event.target
+                        .value as StaffRole
+                    )
                   }
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white disabled:opacity-50"
                 >
-                  <option value="artist">Dövmeci</option>
-                  <option value="designer">Tasarımcı</option>
+                  <option value="artist">
+                    Dövmeci
+                  </option>
+                  <option value="designer">
+                    Tasarımcı
+                  </option>
                 </select>
               </Field>
 
-              <Field label="Personel — İsteğe bağlı">
+              <Field label="Uygulanacak Personel">
                 <select
-                  value={memberId}
-                  onChange={(event) => setMemberId(event.target.value)}
+                  value={ruleMemberId}
+                  onChange={(event) =>
+                    setRuleMemberId(
+                      event.target.value
+                    )
+                  }
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
                 >
-                  <option value="">Bu roldeki tüm personel</option>
-                  {selectableStaff.map((member) => (
-                    <option key={member.member_id} value={member.member_id}>
+                  <option value="">
+                    {ruleRole === "artist"
+                      ? "Tüm Dövmeciler"
+                      : "Tüm Tasarımcılar"}
+                  </option>
+
+                  {ruleStaff.map((member) => (
+                    <option
+                      key={member.member_id}
+                      value={member.member_id}
+                    >
                       {member.full_name}
                     </option>
                   ))}
                 </select>
               </Field>
 
-              <Field label="Prim Kaynağı">
-                <input
-                  readOnly
-                  value={
-                    staffRole === "artist"
-                      ? "Tamamlanan seans tutarı"
-                      : "Tahsil edilen ödeme"
-                  }
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-zinc-400"
-                />
+              <Field label="Prim Yüzdesi">
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    value={rulePercentage}
+                    onChange={(event) =>
+                      setRulePercentage(
+                        event.target.value
+                      )
+                    }
+                    className="w-full rounded-2xl elegant-input px-4 py-4 pr-12 text-white"
+                  />
+                  <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 font-black text-yellow-300">
+                    %
+                  </span>
+                </div>
               </Field>
 
-              <Field label="Hesaplama">
-                <select
-                  value={calculationType}
+              <div />
+
+              <Field label="Kural Başlangıç Tarihi">
+                <input
+                  type="date"
+                  value={ruleStart}
                   onChange={(event) =>
-                    setCalculationType(
-                      event.target.value as CalculationType
+                    setRuleStart(
+                      event.target.value
                     )
                   }
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                >
-                  <option value="percent">Yüzde</option>
-                  <option value="fixed">Sabit Tutar</option>
-                </select>
-              </Field>
-
-              <Field
-                label={
-                  calculationType === "percent"
-                    ? "Prim Oranı (%)"
-                    : "Sabit Prim Tutarı"
-                }
-              >
-                <input
-                  required
-                  type="number"
-                  min="0"
-                  max={calculationType === "percent" ? "100" : undefined}
-                  step="0.01"
-                  value={rate}
-                  onChange={(event) => setRate(event.target.value)}
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
                 />
               </Field>
 
-              {staffRole === "designer" ? (
-                <Field label="Ödeme Yöntemi — İsteğe bağlı">
-                  <select
-                    value={paymentMethod}
-                    onChange={(event) =>
-                      setPaymentMethod(
-                        event.target.value as "" | "nakit" | "kart"
-                      )
-                    }
-                    className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                  >
-                    <option value="">Nakit + Kart</option>
-                    <option value="nakit">Sadece Nakit</option>
-                    <option value="kart">Sadece Kart</option>
-                  </select>
-                </Field>
-              ) : null}
-
-              <Field label="Başlangıç Tarihi">
+              <Field label="Kural Bitiş Tarihi">
                 <input
                   type="date"
-                  value={effectiveFrom}
-                  onChange={(event) => setEffectiveFrom(event.target.value)}
-                  className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
-                />
-              </Field>
-
-              <Field label="Bitiş Tarihi — İsteğe bağlı">
-                <input
-                  type="date"
-                  value={effectiveTo}
-                  onChange={(event) => setEffectiveTo(event.target.value)}
+                  value={ruleEnd}
+                  min={ruleStart}
+                  onChange={(event) =>
+                    setRuleEnd(
+                      event.target.value
+                    )
+                  }
                   className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
                 />
               </Field>
             </div>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="mt-5 w-full rounded-2xl elegant-button-gold px-5 py-4 font-black disabled:opacity-50"
-            >
-              Prim Kuralını Oluştur
-            </button>
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className={`rounded-2xl elegant-button-gold px-5 py-4 font-black disabled:opacity-50 ${
+                  editingRuleId
+                    ? ""
+                    : "sm:col-span-2"
+                }`}
+              >
+                {saving
+                  ? "Kaydediliyor..."
+                  : editingRuleId
+                    ? "Değişiklikleri Kaydet"
+                    : "Kuralı Oluştur"}
+              </button>
+
+              {editingRuleId ? (
+                <button
+                  type="button"
+                  onClick={resetRuleForm}
+                  disabled={saving}
+                  className="rounded-2xl border border-white/10 px-5 py-4 font-bold text-zinc-200 transition hover:bg-white/10 disabled:opacity-50"
+                >
+                  İptal Et
+                </button>
+              ) : null}
+            </div>
           </form>
 
           <section className="rounded-[2rem] elegant-card p-5 md:p-6">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2 className="text-xl font-black md:text-2xl">
-                  Prim Kuralları
-                </h2>
-                <p className="mt-1 text-sm text-zinc-500">
-                  Kural değişikliğinden sonra primleri yeniden hesapla.
-                </p>
-              </div>
+            <h2 className="text-xl font-black md:text-2xl">
+              Aktif Prim Kuralları
+            </h2>
 
-              <button
-                type="button"
-                onClick={recalculate}
-                disabled={saving}
-                className="rounded-2xl elegant-button-gold px-4 py-3 text-sm font-black disabled:opacity-50"
-              >
-                Primleri Yeniden Hesapla
-              </button>
-            </div>
+            <p className="mt-2 text-sm text-zinc-500">
+              Aynı kişi için kişisel kural varsa,
+              grup yüzdesi yerine kişisel yüzde
+              kullanılır.
+            </p>
 
-            {dashboard.rules.length === 0 ? (
-              <div className="mt-5 rounded-2xl elegant-card-soft p-5 text-zinc-400">
-                Henüz prim kuralı yok.
+            {rules.length === 0 ? (
+              <div className="mt-5 rounded-2xl elegant-card-soft p-5 text-sm text-zinc-400">
+                Henüz prim kuralı oluşturulmadı.
               </div>
             ) : (
               <div className="mt-5 space-y-3">
-                {dashboard.rules.map((rule) => (
+                {rules.map((rule) => (
                   <div
                     key={rule.id}
                     className="rounded-2xl elegant-card-soft p-4"
                   >
-                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="font-black">{rule.name}</p>
-                          <span className="rounded-full border border-white/10 px-3 py-1 text-xs font-bold text-zinc-300">
-                            {roleLabel(rule.staff_role)}
+                          <p className="font-black">
+                            {roleLabel(
+                              rule.staff_role
+                            )}
+                          </p>
+
+                          <span className="rounded-full border border-yellow-400/30 bg-yellow-400/10 px-3 py-1 text-xs font-black text-yellow-200">
+                            %
+                            {Number(
+                              rule.percentage || 0
+                            ).toLocaleString(
+                              "tr-TR",
+                              {
+                                maximumFractionDigits: 2,
+                              }
+                            )}
                           </span>
+
                           <span
                             className={`rounded-full border px-3 py-1 text-xs font-bold ${
                               rule.is_active
                                 ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-                                : "border-zinc-500/30 bg-zinc-500/10 text-zinc-300"
+                                : "border-zinc-700 bg-zinc-800/60 text-zinc-400"
                             }`}
                           >
-                            {rule.is_active ? "Aktif" : "Pasif"}
+                            {rule.is_active
+                              ? "Aktif"
+                              : "Pasif"}
                           </span>
                         </div>
 
-                        <p className="mt-2 text-sm text-zinc-400">
-                          {rule.member_name || "Tüm personel"} · {basisLabel(rule.basis)} · {calculationLabel(rule)}
-                          {rule.payment_method
-                            ? ` · ${rule.payment_method === "nakit" ? "Nakit" : "Kart"}`
-                            : ""}
+                        <p className="mt-2 text-sm font-bold text-white">
+                          {rule.member_id
+                            ? rule.member_name ||
+                              "Personel"
+                            : rule.staff_role ===
+                                "artist"
+                              ? "Tüm Dövmeciler"
+                              : "Tüm Tasarımcılar"}
                         </p>
+
                         <p className="mt-1 text-xs text-zinc-500">
-                          {formatDate(rule.effective_from)} — {formatDate(rule.effective_to)}
+                          {formatDate(
+                            rule.effective_from
+                          )}{" "}
+                          →{" "}
+                          {rule.effective_to
+                            ? formatDate(
+                                rule.effective_to
+                              )
+                            : "Süresiz"}
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => toggleRule(rule)}
-                        disabled={saving}
-                        className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold hover:bg-white/10 disabled:opacity-50"
-                      >
-                        {rule.is_active ? "Pasif Yap" : "Aktif Et"}
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            startEditRule(rule)
+                          }
+                          disabled={saving}
+                          className="rounded-xl border border-yellow-400/30 bg-yellow-400/10 px-4 py-2 text-sm font-bold text-yellow-200 transition hover:bg-yellow-400/20 disabled:opacity-50"
+                        >
+                          Düzenle
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleRule(rule)
+                          }
+                          disabled={saving}
+                          className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold text-zinc-200 transition hover:bg-white/10 disabled:opacity-50"
+                        >
+                          {rule.is_active
+                            ? "Pasif Yap"
+                            : "Aktif Et"}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -753,198 +984,355 @@ export default function PersonelPrimleriPage() {
           </section>
         </section>
 
-        <section className="mb-8">
-          <div className="mb-5 flex items-end justify-between gap-4">
+        <section className="mb-8 rounded-[2rem] elegant-card p-5 md:p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <h2 className="text-2xl font-black">Ödenmeyi Bekleyen Primler</h2>
-              <p className="mt-1 text-sm text-zinc-500">
-                Personel bazında tüm bekleyen kayıtlar tek ödeme halinde kapatılır.
+              <h2 className="text-xl font-black md:text-2xl">
+                Prim Hesapla
+              </h2>
+
+              <p className="mt-2 text-sm leading-6 text-zinc-500">
+                Seçilen tarih aralığında bilet tarihi bulunan
+                ve durumu Yapıldı olan biletleri seçer.
+                Seçilen personelin bu biletlerdeki satış toplamına
+                geçerli yüzde kuralını uygular.
               </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={applyThisMonth}
+                className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold text-zinc-300 hover:bg-white/10"
+              >
+                Bu Ay
+              </button>
+
+              <button
+                type="button"
+                onClick={applyPreviousMonth}
+                className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold text-zinc-300 hover:bg-white/10"
+              >
+                Geçen Ay
+              </button>
+
+              <button
+                type="button"
+                onClick={applyThisYear}
+                className="rounded-xl border border-white/10 px-4 py-2 text-sm font-bold text-zinc-300 hover:bg-white/10"
+              >
+                Bu Yıl
+              </button>
             </div>
           </div>
 
-          {pendingByMember.length === 0 ? (
-            <div className="rounded-[2rem] elegant-card p-6 text-zinc-400">
-              Bekleyen prim kaydı yok. Aktif kurallar için yeniden hesaplama
-              yapabilirsin.
-            </div>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
-              {pendingByMember.map(({ member, entries, total }) => (
-                <article
-                  key={member.member_id}
-                  className="rounded-[2rem] elegant-card p-5"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <h3 className="text-lg font-black">{member.full_name}</h3>
-                      <p className="mt-1 text-sm text-zinc-500">
-                        {roleLabel(member.role)} · {entries.length} prim kaydı
-                      </p>
-                    </div>
-                    <p className="text-xl font-black text-yellow-200">
-                      {formatCurrency(total)}
-                    </p>
-                  </div>
-
-                  <div className="mt-4 max-h-72 space-y-2 overflow-y-auto pr-1">
-                    {entries.map((entry) => (
-                      <Link
-                        key={entry.id}
-                        href={`/biletler/${entry.ticket_id}`}
-                        className="block rounded-2xl elegant-card-soft p-3 hover:border-yellow-400/30"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <div>
-                            <p className="text-sm font-bold">
-                              {entry.ticket_no}
-                              {entry.session_number
-                                ? ` · S${entry.session_number}`
-                                : ""}
-                            </p>
-                            <p className="mt-1 text-xs text-zinc-500">
-                              {entry.rule_name} · {formatDate(entry.earned_at)}
-                            </p>
-                          </div>
-                          <p className="font-black">
-                            {formatCurrency(entry.commission_amount)}
-                          </p>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => payMember(member, entries)}
-                    disabled={saving}
-                    className="mt-4 w-full rounded-2xl elegant-button-gold px-4 py-3 font-black disabled:opacity-50"
-                  >
-                    Tüm Bekleyen Primi Öde
-                  </button>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="mb-8 rounded-[2rem] elegant-card p-5 md:p-6">
-          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-            <div>
-              <h2 className="text-2xl font-black">Prim Hareketleri</h2>
-              <p className="mt-1 text-sm text-zinc-500">
-                Kaynak, baz tutar ve hesaplanan prim ayrıntıları.
-              </p>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2 md:w-[600px]">
-              <select
-                value={entryFilter}
+          <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Field label="Başlangıç Tarihi">
+              <input
+                type="date"
+                value={filterStart}
+                max={filterEnd}
                 onChange={(event) =>
-                  setEntryFilter(event.target.value as "all" | EntryStatus)
+                  setFilterStart(
+                    event.target.value
+                  )
                 }
-                className="rounded-2xl elegant-input px-4 py-3 text-white"
-              >
-                <option value="all">Tüm durumlar</option>
-                <option value="pending">Bekliyor</option>
-                <option value="paid">Ödendi</option>
-                <option value="cancelled">İptal</option>
-              </select>
+                className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+              />
+            </Field>
 
+            <Field label="Bitiş Tarihi">
+              <input
+                type="date"
+                value={filterEnd}
+                min={filterStart}
+                onChange={(event) =>
+                  setFilterEnd(
+                    event.target.value
+                  )
+                }
+                className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+              />
+            </Field>
+
+            <Field label="Personel Türü">
               <select
-                value={memberFilter}
-                onChange={(event) => setMemberFilter(event.target.value)}
-                className="rounded-2xl elegant-input px-4 py-3 text-white"
+                value={filterRole}
+                onChange={(event) =>
+                  setFilterRole(
+                    event.target
+                      .value as RoleFilter
+                  )
+                }
+                className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
               >
-                <option value="all">Tüm personel</option>
-                {dashboard.staff.map((member) => (
-                  <option key={member.member_id} value={member.member_id}>
-                    {member.full_name}
+                <option value="all">
+                  Dövmeci + Tasarımcı
+                </option>
+                <option value="artist">
+                  Dövmeci
+                </option>
+                <option value="designer">
+                  Tasarımcı
+                </option>
+              </select>
+            </Field>
+
+            <Field label="Personel">
+              <select
+                value={filterMemberId}
+                onChange={(event) =>
+                  setFilterMemberId(
+                    event.target.value
+                  )
+                }
+                className="w-full rounded-2xl elegant-input px-4 py-4 text-white"
+              >
+                <option value="">
+                  Tüm Personel
+                </option>
+
+                {filteredStaff.map((member) => (
+                  <option
+                    key={member.member_id}
+                    value={member.member_id}
+                  >
+                    {member.full_name} —{" "}
+                    {roleLabel(member.role)}
                   </option>
                 ))}
               </select>
-            </div>
+            </Field>
           </div>
 
-          {filteredEntries.length === 0 ? (
-            <div className="mt-5 rounded-2xl elegant-card-soft p-5 text-zinc-400">
-              Prim hareketi bulunamadı.
+          <button
+            type="button"
+            onClick={refreshDashboard}
+            disabled={calculating}
+            className="mt-5 w-full rounded-2xl elegant-button-gold px-5 py-4 font-black disabled:opacity-50"
+          >
+            {calculating
+              ? "Hesaplanıyor..."
+              : "Seçilen Dönemin Primini Hesapla"}
+          </button>
+        </section>
+
+        <section className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <SummaryCard
+            label="Tamamlanan İş"
+            value={String(
+              Number(
+                summary.completed_work_count || 0
+              )
+            )}
+          />
+
+          <SummaryCard
+            label="Tamamlanan Satış"
+            value={formatCurrency(
+              summary.sales_total
+            )}
+          />
+
+          <SummaryCard
+            label="Hesaplanan Prim"
+            value={formatCurrency(
+              summary.commission_total
+            )}
+            valueClassName="text-yellow-200"
+          />
+        </section>
+
+        {Number(
+          summary.no_rule_work_count || 0
+        ) > 0 ? (
+          <div className="mb-6 rounded-2xl border border-yellow-500/30 bg-yellow-500/10 p-4 text-sm text-yellow-100">
+            Seçili dönemde{" "}
+            <strong>
+              {Number(
+                summary.no_rule_work_count || 0
+              )}
+            </strong>{" "}
+            tamamlanmış iş için geçerli prim
+            kuralı bulunamadığından bu işler prim
+            toplamına dahil edilmedi.
+          </div>
+        ) : null}
+
+        <section className="mb-8">
+          <div className="mb-5 flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
+            <div>
+              <h2 className="text-2xl font-black">
+                Hesaba Dahil Edilen Biletler
+              </h2>
+
+              <p className="mt-1 text-sm text-zinc-500">
+                Yalnızca {formatDate(filterStart)} – {formatDate(filterEnd)}
+                tarihleri arasında bilet tarihi bulunan ve durumu Yapıldı olan işler.
+              </p>
+            </div>
+
+            <p className="text-sm font-bold text-zinc-400">
+              {works.length} kayıt
+            </p>
+          </div>
+
+          {works.length === 0 ? (
+            <div className="rounded-[2rem] elegant-card p-6 text-zinc-400">
+              Bu tarih ve personel filtresinde hesaba dahil edilen bilet bulunamadı.
             </div>
           ) : (
-            <div className="mt-5 space-y-3">
-              {filteredEntries.slice(0, 100).map((entry) => (
-                <Link
-                  key={entry.id}
-                  href={`/biletler/${entry.ticket_id}`}
-                  className="block rounded-2xl elegant-card-soft p-4 hover:border-yellow-400/30"
-                >
-                  <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-black">{entry.member_name}</p>
-                        <span
-                          className={`rounded-full border px-3 py-1 text-xs font-bold ${entryStatusClass(
-                            entry.status
-                          )}`}
-                        >
-                          {entryStatusLabel(entry.status)}
-                        </span>
-                      </div>
-                      <p className="mt-2 text-sm text-zinc-400">
-                        {entry.ticket_no}
-                        {entry.session_number
-                          ? ` · ${entry.session_number}. Seans`
-                          : ""}
-                        {` · ${entry.rule_name}`}
-                      </p>
-                      <p className="mt-1 text-xs text-zinc-500">
-                        Kazanım tarihi: {formatDate(entry.earned_at)}
-                      </p>
-                    </div>
+            <div className="overflow-x-auto rounded-[2rem] elegant-card">
+              <table className="w-full min-w-[900px] text-left">
+                <thead className="border-b border-white/10 text-xs uppercase tracking-wider text-zinc-500">
+                  <tr>
+                    <th className="px-5 py-4">Bilet</th>
+                    <th className="px-5 py-4">Tarih</th>
+                    <th className="px-5 py-4">Müşteri</th>
+                    <th className="px-5 py-4">Personel</th>
+                    <th className="px-5 py-4 text-right">Satış</th>
+                    <th className="px-5 py-4 text-right">Yüzde</th>
+                    <th className="px-5 py-4 text-right">Prim</th>
+                  </tr>
+                </thead>
 
-                    <div className="grid grid-cols-2 gap-3 sm:min-w-[360px]">
-                      <MiniCard
-                        label="Baz Tutar"
-                        value={formatCurrency(entry.base_amount)}
-                      />
-                      <MiniCard
-                        label="Prim"
-                        value={formatCurrency(entry.commission_amount)}
-                      />
-                    </div>
-                  </div>
-                </Link>
-              ))}
+                <tbody className="divide-y divide-white/10">
+                  {works.map((work) => (
+                    <tr
+                      key={`${work.staff_role}-${work.member_id}-${work.ticket_id}`}
+                      className="text-sm"
+                    >
+                      <td className="px-5 py-4 font-black text-white">
+                        {work.ticket_no}
+                      </td>
+
+                      <td className="px-5 py-4 text-zinc-300">
+                        {formatDate(work.ticket_date)}
+                      </td>
+
+                      <td className="px-5 py-4 text-zinc-300">
+                        {work.customer_name || "-"}
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <p className="font-bold text-white">
+                          {work.member_name}
+                        </p>
+                        <p className="mt-1 text-xs text-zinc-500">
+                          {roleLabel(work.staff_role)}
+                        </p>
+                      </td>
+
+                      <td className="px-5 py-4 text-right font-bold text-white">
+                        {formatCurrency(work.sales_amount)}
+                      </td>
+
+                      <td className="px-5 py-4 text-right font-black text-yellow-200">
+                        {work.has_rule && work.percentage !== null
+                          ? `%${Number(work.percentage || 0).toLocaleString("tr-TR", {
+                              maximumFractionDigits: 2,
+                            })}`
+                          : "Kural yok"}
+                      </td>
+
+                      <td className="px-5 py-4 text-right font-black text-yellow-200">
+                        {work.has_rule
+                          ? formatCurrency(work.commission_amount)
+                          : "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </section>
 
-        <section className="rounded-[2rem] elegant-card p-5 md:p-6">
-          <h2 className="text-2xl font-black">Prim Ödeme Geçmişi</h2>
+        <section>
+          <div className="mb-5">
+            <h2 className="text-2xl font-black">
+              Personel Prim Sonuçları
+            </h2>
 
-          {dashboard.payments.length === 0 ? (
-            <div className="mt-5 rounded-2xl elegant-card-soft p-5 text-zinc-400">
-              Henüz prim ödemesi yok.
+            <p className="mt-1 text-sm text-zinc-500">
+              {formatDate(filterStart)} →{" "}
+              {formatDate(filterEnd)}
+            </p>
+          </div>
+
+          {results.length === 0 ? (
+            <div className="rounded-[2rem] elegant-card p-6 text-zinc-400">
+              Seçilen filtrelerde hesaplanabilecek
+              tamamlanmış satış bulunamadı.
             </div>
           ) : (
-            <div className="mt-5 space-y-3">
-              {dashboard.payments.map((payment) => (
-                <div
-                  key={payment.id}
-                  className="rounded-2xl elegant-card-soft p-4"
+            <div className="grid gap-4 lg:grid-cols-2">
+              {results.map((result) => (
+                <article
+                  key={`${result.staff_role}-${result.member_id}`}
+                  className="rounded-[2rem] elegant-card p-5 md:p-6"
                 >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                      <p className="font-black">{payment.member_name}</p>
+                      <p className="text-xl font-black">
+                        {result.member_name}
+                      </p>
+
                       <p className="mt-1 text-sm text-zinc-500">
-                        {formatDate(payment.payment_date)} · {payment.note || "Prim ödemesi"}
+                        {roleLabel(
+                          result.staff_role
+                        )}
                       </p>
                     </div>
-                    <p className="text-lg font-black text-emerald-300">
-                      {formatCurrency(payment.amount)}
-                    </p>
+
+                    <div className="rounded-full border border-yellow-400/30 bg-yellow-400/10 px-4 py-2 text-sm font-black text-yellow-200">
+                      {percentageLabel(
+                        result.applied_percentages
+                      )}
+                    </div>
                   </div>
-                </div>
+
+                  <div className="mt-5 grid grid-cols-3 gap-3">
+                    <MiniCard
+                      label="Tamamlanan İş"
+                      value={String(
+                        Number(
+                          result.completed_work_count ||
+                            0
+                        )
+                      )}
+                    />
+
+                    <MiniCard
+                      label="Satış"
+                      value={formatCurrency(
+                        result.sales_total
+                      )}
+                    />
+
+                    <MiniCard
+                      label="Prim"
+                      value={formatCurrency(
+                        result.commission_total
+                      )}
+                      valueClassName="text-yellow-200"
+                    />
+                  </div>
+
+                  {Number(
+                    result.no_rule_work_count || 0
+                  ) > 0 ? (
+                    <p className="mt-4 text-xs text-yellow-200/80">
+                      {Number(
+                        result.no_rule_work_count ||
+                          0
+                      )}{" "}
+                      tamamlanmış iş, o tarihte
+                      geçerli prim kuralı olmadığı
+                      için hesaba katılmadı.
+                    </p>
+                  ) : null}
+                </article>
               ))}
             </div>
           )}
@@ -959,50 +1347,62 @@ function Field({
   children,
 }: {
   label: string;
-  children: ReactNode;
+  children: React.ReactNode;
 }) {
   return (
-    <div>
-      <label className="mb-2 block text-sm text-zinc-400">{label}</label>
+    <label className="block">
+      <span className="mb-2 block text-sm text-zinc-400">
+        {label}
+      </span>
       {children}
-    </div>
+    </label>
   );
 }
 
-function SummaryCard({ label, value }: { label: string; value: string }) {
+function SummaryCard({
+  label,
+  value,
+  valueClassName = "",
+}: {
+  label: string;
+  value: string;
+  valueClassName?: string;
+}) {
   return (
     <div className="rounded-2xl elegant-card p-4 md:p-5">
-      <p className="text-xs text-zinc-400">{label}</p>
-      <p className="mt-2 text-lg font-black md:text-2xl">{value}</p>
+      <p className="text-xs text-zinc-400 md:text-sm">
+        {label}
+      </p>
+
+      <p
+        className={`mt-2 text-xl font-black md:text-2xl ${valueClassName}`}
+      >
+        {value}
+      </p>
     </div>
   );
 }
 
-function MiniCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-2xl elegant-card p-3">
-      <p className="text-xs text-zinc-500">{label}</p>
-      <p className="mt-1 text-sm font-black">{value}</p>
-    </div>
-  );
-}
-
-function MessageBox({
-  type,
-  text,
+function MiniCard({
+  label,
+  value,
+  valueClassName = "",
 }: {
-  type: "error" | "success";
-  text: string;
+  label: string;
+  value: string;
+  valueClassName?: string;
 }) {
   return (
-    <div
-      className={`mb-6 rounded-3xl border p-5 text-sm ${
-        type === "error"
-          ? "border-red-500/30 bg-red-500/10 text-red-200"
-          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-      }`}
-    >
-      {text}
+    <div className="rounded-2xl elegant-card-soft p-4">
+      <p className="text-xs text-zinc-500">
+        {label}
+      </p>
+
+      <p
+        className={`mt-1 text-sm font-black text-white ${valueClassName}`}
+      >
+        {value}
+      </p>
     </div>
   );
 }
