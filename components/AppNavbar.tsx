@@ -11,22 +11,23 @@ type StudioSettings = {
   logo_url: string | null;
 };
 
+type MyAddonRow = {
+  addon_id?: string;
+  addon_code: string;
+  addon_name: string;
+  addon_description?: string | null;
+  is_enabled: boolean;
+  license_status: string | null;
+};
+
 type ExtraLink = {
   href: string;
   label: string;
   description: string;
 };
 
-type MyAddonRow = {
-  addon_code: string;
-  addon_name: string;
-  is_enabled: boolean;
-  license_status: string | null;
-};
-
 function addCacheBuster(url: string) {
   const separator = url.includes("?") ? "&" : "?";
-
   return `${url}${separator}v=${Date.now()}`;
 }
 
@@ -37,18 +38,23 @@ function normalizeAddonText(value: string) {
     .toLocaleLowerCase("tr-TR");
 }
 
-function isCustomerCrmAddon(addon: MyAddonRow) {
-  if (!addon.is_enabled) return false;
+function addonEnabled(
+  addons: MyAddonRow[],
+  codes: string[],
+  nameWords: string[] = []
+) {
+  return addons.some((addon) => {
+    if (!addon.is_enabled) return false;
 
-  const searchable = normalizeAddonText(
-    `${addon.addon_code || ""} ${addon.addon_name || ""}`
-  );
+    const code = normalizeAddonText(addon.addon_code || "");
+    const name = normalizeAddonText(addon.addon_name || "");
 
-  return (
-    searchable.includes("crm") ||
-    searchable.includes("musteri") ||
-    searchable.includes("customer")
-  );
+    if (codes.map(normalizeAddonText).includes(code)) return true;
+
+    return nameWords.some((word) =>
+      `${code} ${name}`.includes(normalizeAddonText(word))
+    );
+  });
 }
 
 async function resolveNavbarLogo(
@@ -58,7 +64,6 @@ async function resolveNavbarLogo(
   if (!rawLogoUrl) return null;
 
   const cleanValue = rawLogoUrl.trim();
-
   if (!cleanValue) return null;
 
   if (
@@ -81,34 +86,19 @@ async function resolveNavbarLogo(
     return null;
   }
 
-  return data?.signedUrl
-    ? addCacheBuster(data.signedUrl)
-    : null;
+  return data?.signedUrl ? addCacheBuster(data.signedUrl) : null;
 }
 
 export default function AppNavbar() {
   const pathname = usePathname();
   const router = useRouter();
-
   const extrasMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [currentStudio, setCurrentStudio] =
     useState<CurrentStudio | null>(null);
-
-  const [settings, setSettings] =
-    useState<StudioSettings | null>(null);
-
+  const [settings, setSettings] = useState<StudioSettings | null>(null);
   const [logoSrc, setLogoSrc] = useState<string | null>(null);
-
-  const [hasAdvancedReports, setHasAdvancedReports] =
-    useState(false);
-
-  const [hasWhatsAppReminders, setHasWhatsAppReminders] =
-    useState(false);
-
-  const [hasCustomerCrm, setHasCustomerCrm] =
-    useState(false);
-
+  const [activeAddons, setActiveAddons] = useState<MyAddonRow[]>([]);
   const [extrasOpen, setExtrasOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -164,10 +154,7 @@ export default function AppNavbar() {
     }
 
     document.addEventListener("mousedown", handleOutsideClick);
-
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideClick);
-    };
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
   async function loadNavbar() {
@@ -179,9 +166,7 @@ export default function AppNavbar() {
       setCurrentStudio(null);
       setSettings(null);
       setLogoSrc(null);
-      setHasAdvancedReports(false);
-      setHasWhatsAppReminders(false);
-      setHasCustomerCrm(false);
+      setActiveAddons([]);
       setLoading(false);
       return;
     }
@@ -189,7 +174,6 @@ export default function AppNavbar() {
     setCurrentStudio(studio);
 
     const supabase = createClient();
-
     const { data, error } = await supabase
       .from("studio_settings")
       .select("studio_name, logo_url")
@@ -198,90 +182,97 @@ export default function AppNavbar() {
 
     if (error) {
       console.error("Navbar settings error:", error.message);
-
       setSettings(null);
       setLogoSrc(null);
     } else {
-      const nextLogoSrc = await resolveNavbarLogo(
-        supabase,
-        data?.logo_url || null
-      );
-
       setSettings(data || null);
-      setLogoSrc(nextLogoSrc);
+      setLogoSrc(
+        await resolveNavbarLogo(supabase, data?.logo_url || null)
+      );
     }
 
-    const canManageAddons =
-      studio.role === "owner" || studio.role === "admin";
+    const canReadAddons =
+      studio.role === "owner" ||
+      studio.role === "admin" ||
+      studio.role === "designer";
 
-    const canUseAdvancedReports =
-      studio.account_type === "studio" && canManageAddons;
+    if (canReadAddons) {
+      // get_my_addons katalog bilgisini verir. Buna ek olarak her bilinen
+      // eklentiyi has_my_addon ile doğruluyoruz. Böylece katalog/list RPC'si
+      // eski bir kayıt döndürse bile aktif lisans Ekstralar menüsünde kaybolmaz.
+      const knownAddonCodes =
+        studio.role === "designer"
+          ? ["lead_tracking"]
+          : [
+              "advanced_reports",
+              "whatsapp_reminders",
+              "customer_crm",
+              "digital_consent",
+              "inventory_tracking",
+              "staff_commissions",
+              "lead_tracking",
+            ];
 
-    if (canUseAdvancedReports) {
-      const { data: addonData, error: addonError } =
-        await supabase.rpc("has_my_addon", {
-          p_addon_code: "advanced_reports",
-        });
-
-      if (addonError) {
-        console.error(
-          "Navbar advanced reports addon error:",
-          addonError.message
-        );
-
-        setHasAdvancedReports(false);
-      } else {
-        setHasAdvancedReports(Boolean(addonData));
-      }
-    } else {
-      setHasAdvancedReports(false);
-    }
-
-    if (canManageAddons) {
-      const [
-        {
-          data: whatsappAddonData,
-          error: whatsappAddonError,
-        },
-        {
-          data: myAddonData,
-          error: myAddonError,
-        },
-      ] = await Promise.all([
-        supabase.rpc("has_my_addon", {
-          p_addon_code: "whatsapp_reminders",
-        }),
+      const [addonListResult, directChecks] = await Promise.all([
         supabase.rpc("get_my_addons"),
+        Promise.all(
+          knownAddonCodes.map(async (code) => {
+            const { data, error } = await supabase.rpc(
+              "has_my_addon",
+              { p_addon_code: code }
+            );
+
+            if (error) {
+              console.error(
+                `Navbar ${code} addon error:`,
+                error.message
+              );
+            }
+
+            return {
+              addon_code: code,
+              enabled: !error && Boolean(data),
+            };
+          })
+        ),
       ]);
 
-      if (whatsappAddonError) {
-        console.error(
-          "Navbar WhatsApp reminders addon error:",
-          whatsappAddonError.message
-        );
+      const merged = new Map<string, MyAddonRow>();
 
-        setHasWhatsAppReminders(false);
-      } else {
-        setHasWhatsAppReminders(Boolean(whatsappAddonData));
+      if (addonListResult.error) {
+        console.error(
+          "Navbar addon list error:",
+          addonListResult.error.message
+        );
+      } else if (Array.isArray(addonListResult.data)) {
+        (addonListResult.data as MyAddonRow[]).forEach((addon) => {
+          if (!addon.is_enabled) return;
+
+          merged.set(
+            normalizeAddonText(addon.addon_code || addon.addon_name || ""),
+            addon
+          );
+        });
       }
 
-      if (myAddonError) {
-        console.error(
-          "Navbar customer CRM addon error:",
-          myAddonError.message
-        );
+      directChecks.forEach((check) => {
+        if (!check.enabled) return;
 
-        setHasCustomerCrm(false);
-      } else {
-        const addons = Array.isArray(myAddonData)
-          ? (myAddonData as MyAddonRow[])
-          : [];
+        const key = normalizeAddonText(check.addon_code);
+        const existing = merged.get(key);
 
-        setHasCustomerCrm(addons.some(isCustomerCrmAddon));
-      }
+        merged.set(key, {
+          addon_code: check.addon_code,
+          addon_name: existing?.addon_name || check.addon_code,
+          addon_description: existing?.addon_description || null,
+          is_enabled: true,
+          license_status: existing?.license_status || "active",
+        });
+      });
+
+      setActiveAddons(Array.from(merged.values()));
     } else {
-      setHasWhatsAppReminders(false);
-      setHasCustomerCrm(false);
+      setActiveAddons([]);
     }
 
     setLoading(false);
@@ -289,29 +280,29 @@ export default function AppNavbar() {
 
   async function handleLogout() {
     const supabase = createClient();
-
     await supabase.auth.signOut();
-
     router.push("/login");
     router.refresh();
   }
 
-  if (hideNavbar) return null;
-  if (loading) return null;
-  if (!currentStudio) return null;
+  if (hideNavbar || loading || !currentStudio) return null;
 
-  const isIndividual =
-    currentStudio.account_type === "individual";
-
+  const isIndividual = currentStudio.account_type === "individual";
   const role = currentStudio.role;
+  const hasLeadTracking = addonEnabled(
+    activeAddons,
+    ["lead_tracking"],
+    ["potansiyel müşteri", "potansiyel musteri", "lead tracking"]
+  );
 
-  const canManageExtras =
+  const canManageAddonSettings =
     isIndividual || role === "owner" || role === "admin";
 
+  const canSeeExtrasMenu =
+    canManageAddonSettings || (role === "designer" && hasLeadTracking);
+
   const studioDisplayName =
-    settings?.studio_name ||
-    currentStudio.studio_name ||
-    "Tattoo Panel";
+    settings?.studio_name || currentStudio.studio_name || "Tattoo Panel";
 
   const homeHref = isIndividual
     ? "/solo-panel"
@@ -323,7 +314,7 @@ export default function AppNavbar() {
 
   const activeExtraLinks: ExtraLink[] = [];
 
-  if (hasAdvancedReports) {
+  if (canManageAddonSettings && addonEnabled(activeAddons, ["advanced_reports"])) {
     activeExtraLinks.push({
       href: "/gelismis-raporlar",
       label: "Gelişmiş Raporlar",
@@ -331,15 +322,22 @@ export default function AppNavbar() {
     });
   }
 
-  if (hasWhatsAppReminders) {
+  if (canManageAddonSettings && addonEnabled(activeAddons, ["whatsapp_reminders"])) {
     activeExtraLinks.push({
       href: "/whatsapp-hatirlatma",
       label: "WhatsApp Hatırlatma",
-      description: "Randevular için hazır WhatsApp mesajları",
+      description: "Seanslar için hazır WhatsApp mesajları",
     });
   }
 
-  if (hasCustomerCrm) {
+  if (
+    canManageAddonSettings &&
+    addonEnabled(
+      activeAddons,
+      ["customer_crm", "musteri_crm"],
+      ["müşteri crm", "musteri crm", "customer crm"]
+    )
+  ) {
     activeExtraLinks.push({
       href: "/musteri-crm",
       label: "Müşteri CRM",
@@ -347,10 +345,62 @@ export default function AppNavbar() {
     });
   }
 
+  if (
+    canManageAddonSettings &&
+    addonEnabled(
+      activeAddons,
+      ["digital_consent"],
+      ["dijital onam", "digital consent"]
+    )
+  ) {
+    activeExtraLinks.push({
+      href: "/dijital-onam",
+      label: "Dijital Onam Formu",
+      description: "Sağlık beyanı, KVKK ve dijital imza",
+    });
+  }
+
+  if (
+    canManageAddonSettings &&
+    addonEnabled(
+      activeAddons,
+      ["inventory_tracking"],
+      ["stok ve sarf", "stok takibi", "inventory"]
+    )
+  ) {
+    activeExtraLinks.push({
+      href: "/stok-takibi",
+      label: "Stok ve Sarf Takibi",
+      description: "Malzeme giriş, kullanım ve kritik stok takibi",
+    });
+  }
+
+  if (
+    canManageAddonSettings &&
+    addonEnabled(
+      activeAddons,
+      ["staff_commissions"],
+      ["personel prim", "prim sistemi", "commission"]
+    )
+  ) {
+    activeExtraLinks.push({
+      href: "/personel-primleri",
+      label: "Personel Prim Sistemi",
+      description: "Dövmeci ve tasarımcı prim hesapları",
+    });
+  }
+
+  if (hasLeadTracking) {
+    activeExtraLinks.push({
+      href: "/potansiyel-musteriler",
+      label: "Potansiyel Müşteriler",
+      description: "Teklif, takip tarihi ve WhatsApp satış yoklamaları",
+    });
+  }
+
   const isExtrasRouteActive = activeExtraLinks.some(
     (extra) =>
-      pathname === extra.href ||
-      pathname.startsWith(`${extra.href}/`)
+      pathname === extra.href || pathname.startsWith(`${extra.href}/`)
   );
 
   const linkClass = (href: string) => {
@@ -368,10 +418,7 @@ export default function AppNavbar() {
   return (
     <header className="sticky top-0 z-50 border-b border-white/10 bg-neutral-950/90 backdrop-blur">
       <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3 md:flex-row md:items-center md:justify-between">
-        <Link
-          href={homeHref}
-          className="flex items-center gap-3"
-        >
+        <Link href={homeHref} className="flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center overflow-visible rounded-2xl">
             {logoSrc ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -395,21 +442,15 @@ export default function AppNavbar() {
             <div className="text-sm font-black text-white">
               {studioDisplayName}
             </div>
-
             <div className="text-xs text-neutral-400">
-              {isIndividual
-                ? "Bireysel Solo Panel"
-                : "Stüdyo Paneli"}
+              {isIndividual ? "Bireysel Solo Panel" : "Stüdyo Paneli"}
             </div>
           </div>
         </Link>
 
         <nav className="flex flex-wrap items-center gap-2">
           {isIndividual ? (
-            <Link
-              href="/solo-panel"
-              className={linkClass("/solo-panel")}
-            >
+            <Link href="/solo-panel" className={linkClass("/solo-panel")}>
               Solo Panel
             </Link>
           ) : (
@@ -422,32 +463,19 @@ export default function AppNavbar() {
                   >
                     Admin Panel
                   </Link>
-
                   <Link
                     href="/yeni-bilet"
                     className={linkClass("/yeni-bilet")}
                   >
                     Yeni Bilet
                   </Link>
-
-                  <Link
-                    href="/biletler"
-                    className={linkClass("/biletler")}
-                  >
+                  <Link href="/biletler" className={linkClass("/biletler")}>
                     Biletler
                   </Link>
-
-                  <Link
-                    href="/takvim"
-                    className={linkClass("/takvim")}
-                  >
+                  <Link href="/takvim" className={linkClass("/takvim")}>
                     Takvim
                   </Link>
-
-                  <Link
-                    href="/raporlar"
-                    className={linkClass("/raporlar")}
-                  >
+                  <Link href="/raporlar" className={linkClass("/raporlar")}>
                     Raporlar
                   </Link>
                 </>
@@ -461,25 +489,16 @@ export default function AppNavbar() {
                   >
                     Tasarımcı Paneli
                   </Link>
-
                   <Link
                     href="/yeni-bilet"
                     className={linkClass("/yeni-bilet")}
                   >
                     Yeni Bilet
                   </Link>
-
-                  <Link
-                    href="/biletler"
-                    className={linkClass("/biletler")}
-                  >
+                  <Link href="/biletler" className={linkClass("/biletler")}>
                     Biletler
                   </Link>
-
-                  <Link
-                    href="/takvim"
-                    className={linkClass("/takvim")}
-                  >
+                  <Link href="/takvim" className={linkClass("/takvim")}>
                     Takvim
                   </Link>
                 </>
@@ -496,18 +515,13 @@ export default function AppNavbar() {
             </>
           )}
 
-          {canManageExtras ? (
+          {canSeeExtrasMenu ? (
             <>
               {activeExtraLinks.length > 0 ? (
-                <div
-                  ref={extrasMenuRef}
-                  className="relative"
-                >
+                <div ref={extrasMenuRef} className="relative">
                   <button
                     type="button"
-                    onClick={() =>
-                      setExtrasOpen((current) => !current)
-                    }
+                    onClick={() => setExtrasOpen((current) => !current)}
                     aria-expanded={extrasOpen}
                     className={`flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition ${
                       isExtrasRouteActive
@@ -516,7 +530,6 @@ export default function AppNavbar() {
                     }`}
                   >
                     Ekstralar
-
                     <span
                       className={`text-xs transition-transform ${
                         extrasOpen ? "rotate-180" : ""
@@ -527,32 +540,27 @@ export default function AppNavbar() {
                   </button>
 
                   {extrasOpen ? (
-                    <div className="absolute right-0 top-[calc(100%+0.5rem)] z-[60] w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-2 shadow-2xl shadow-black/50">
+                    <div className="absolute right-0 top-[calc(100%+0.5rem)] z-[60] w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-2 shadow-2xl shadow-black/50">
                       <div className="border-b border-white/10 px-3 py-2">
                         <p className="text-xs font-bold uppercase tracking-wider text-yellow-300">
                           Aktif Ekstralar
                         </p>
-
                         <p className="mt-1 text-xs text-neutral-500">
                           Hesabına tanımlanmış özellikler
                         </p>
                       </div>
 
-                      <div className="mt-2 space-y-1">
+                      <div className="mt-2 max-h-[70vh] space-y-1 overflow-y-auto">
                         {activeExtraLinks.map((extra) => {
                           const isActive =
                             pathname === extra.href ||
-                            pathname.startsWith(
-                              `${extra.href}/`
-                            );
+                            pathname.startsWith(`${extra.href}/`);
 
                           return (
                             <Link
                               key={extra.href}
                               href={extra.href}
-                              onClick={() =>
-                                setExtrasOpen(false)
-                              }
+                              onClick={() => setExtrasOpen(false)}
                               className={`block rounded-xl px-3 py-3 transition ${
                                 isActive
                                   ? "bg-yellow-400 text-neutral-950"
@@ -562,7 +570,6 @@ export default function AppNavbar() {
                               <p className="text-sm font-black">
                                 {extra.label}
                               </p>
-
                               <p
                                 className={`mt-1 text-xs ${
                                   isActive
@@ -581,19 +588,19 @@ export default function AppNavbar() {
                 </div>
               ) : null}
 
-              <Link
-                href="/eklentiler"
-                className={linkClass("/eklentiler")}
-              >
-                Eklentiler
-              </Link>
-
-              <Link
-                href="/ayarlar"
-                className={linkClass("/ayarlar")}
-              >
-                Ayarlar
-              </Link>
+              {canManageAddonSettings ? (
+                <>
+                  <Link
+                    href="/eklentiler"
+                    className={linkClass("/eklentiler")}
+                  >
+                    Eklentiler
+                  </Link>
+                  <Link href="/ayarlar" className={linkClass("/ayarlar")}>
+                    Ayarlar
+                  </Link>
+                </>
+              ) : null}
             </>
           ) : null}
 
