@@ -12,7 +12,7 @@ import {
 } from "../../lib/saas/studio";
 
 type UserRole = "owner" | "admin" | "tasarimci" | "dovmeci";
-type MusteriKaynagi = "kapi" | "sosyal_medya";
+type MusteriKaynagi = "kapi" | "sosyal_medya" | "diger";
 type OdemeYontemi = "nakit" | "kart";
 type SessionStatus = "planned" | "completed" | "postponed" | "cancelled";
 
@@ -58,6 +58,20 @@ type CreatedTicketRow = {
   ticket_no: string;
 };
 
+type LeadPrefillRow = {
+  lead_id: string;
+  studio_id: string;
+  customer_name: string;
+  customer_phone: string;
+  source: "kapi_musterisi" | "sosyal_medya" | "diger";
+  tattoo_idea: string | null;
+  body_area: string | null;
+  estimated_price: number | string | null;
+  designer_member_id: string | null;
+  designer_name: string | null;
+  status: string;
+};
+
 function getTodayForInput() {
   const now = new Date();
   const offset = now.getTimezoneOffset() * 60000;
@@ -95,7 +109,17 @@ function studioRoleToOldRole(
 }
 
 function oldSourceToSaas(source: MusteriKaynagi) {
-  return source === "kapi" ? "kapi_musterisi" : "sosyal_medya";
+  if (source === "kapi") return "kapi_musterisi";
+  if (source === "diger") return "diger";
+  return "sosyal_medya";
+}
+
+function saasSourceToOld(
+  source: LeadPrefillRow["source"]
+): MusteriKaynagi {
+  if (source === "kapi_musterisi") return "kapi";
+  if (source === "diger") return "diger";
+  return "sosyal_medya";
 }
 
 function roleLabel(role: UserRole) {
@@ -124,6 +148,8 @@ export default function YeniBiletPage() {
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [sourceLeadId, setSourceLeadId] = useState<string | null>(null);
+  const [sourceLeadName, setSourceLeadName] = useState("");
 
   const [form, setForm] = useState<TicketForm>({
     musteri_ad_soyad: "",
@@ -209,12 +235,77 @@ export default function YeniBiletPage() {
     const canChoose =
       currentStudio.role === "owner" || currentStudio.role === "admin";
 
+    const defaultDesignerId = canChoose
+      ? firstDesigner?.id || ""
+      : currentStudio.member_id;
+
     setForm((previous) => ({
       ...previous,
-      tasarimci_id: canChoose
-        ? firstDesigner?.id || ""
-        : currentStudio.member_id,
+      tasarimci_id: defaultDesignerId,
     }));
+
+    const leadId =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("lead_id")
+        : null;
+
+    if (leadId) {
+      const { data: leadData, error: leadError } = await supabase.rpc(
+        "get_sales_lead_for_conversion",
+        { p_lead_id: leadId }
+      );
+
+      if (leadError) {
+        setErrorMessage(
+          `Potansiyel müşteri bilgileri alınamadı: ${leadError.message}`
+        );
+      } else {
+        const lead = Array.isArray(leadData)
+          ? ((leadData[0] || null) as LeadPrefillRow | null)
+          : ((leadData || null) as LeadPrefillRow | null);
+
+        if (lead && lead.studio_id === currentStudio.studio_id) {
+          const leadNote = [
+            lead.tattoo_idea
+              ? `Dövme fikri: ${lead.tattoo_idea}`
+              : "",
+            lead.body_area ? `Dövme bölgesi: ${lead.body_area}` : "",
+            "Potansiyel müşteri kaydından bilete dönüştürüldü.",
+          ]
+            .filter(Boolean)
+            .join("\n");
+
+          setSourceLeadId(lead.lead_id);
+          setSourceLeadName(lead.customer_name);
+
+          setForm((previous) => ({
+            ...previous,
+            musteri_ad_soyad: lead.customer_name || "",
+            musteri_telefon: lead.customer_phone || "",
+            musteri_kaynagi: saasSourceToOld(lead.source),
+            tasarimci_id: canChoose
+              ? lead.designer_member_id || defaultDesignerId
+              : currentStudio.member_id,
+            toplam_ucret:
+              Number(lead.estimated_price || 0) > 0
+                ? String(Number(lead.estimated_price || 0))
+                : "",
+            tasarimci_notu: leadNote,
+          }));
+
+          setSessions((previous) =>
+            previous.map((session, index) =>
+              index === 0
+                ? {
+                    ...session,
+                    notes: leadNote,
+                  }
+                : session
+            )
+          );
+        }
+      }
+    }
 
     setLoading(false);
   }
@@ -240,10 +331,18 @@ export default function YeniBiletPage() {
     profile?.role === "owner" || profile?.role === "admin";
 
   const toplamUcretNumber = Number(form.toplam_ucret || 0);
-  const toplamPlanlanan = sessions.reduce(
-    (total, session) => total + Number(session.planned_amount || 0),
-    0
-  );
+
+  // Tek seanslı bir işte seans tutarı boş bırakılırsa ana bilet
+  // toplamı seans tutarı olarak kabul edilir. Çok seanslı işlerde
+  // ise her seansın tutarı ayrı ayrı girilir.
+  const toplamPlanlanan =
+    sessions.length === 1
+      ? Number(sessions[0]?.planned_amount || toplamUcretNumber || 0)
+      : sessions.reduce(
+          (total, session) =>
+            total + Number(session.planned_amount || 0),
+          0
+        );
   const toplamAlinan = payments.reduce(
     (total, payment) => total + Number(payment.odeme_tutari || 0),
     0
@@ -454,14 +553,52 @@ export default function YeniBiletPage() {
 
       const sessionPayload = sessions.map((session) => ({
         session_number: session.session_number,
-        session_title: session.session_title.trim() || `${session.session_number}. Seans`,
+        session_title:
+          session.session_title.trim() ||
+          `${session.session_number}. Seans`,
         appointment_date: session.appointment_date,
         appointment_time: session.appointment_time || null,
         artist_member_id: session.artist_member_id || null,
         status: session.status,
-        planned_amount: Number(session.planned_amount || 0),
+        planned_amount:
+          sessions.length === 1 &&
+          Number(session.planned_amount || 0) <= 0
+            ? toplamUcretNumber
+            : Number(session.planned_amount || 0),
         notes: session.notes.trim() || null,
       }));
+
+      // Çok seanslı işlerde sanatçı tutarlarının doğru raporlanabilmesi
+      // için aktif seansların fiyat dağılımı ana bilet toplamına eşit olmalı.
+      if (sessions.length > 1) {
+        const activeSessions = sessionPayload.filter(
+          (session) => session.status !== "cancelled"
+        );
+
+        if (
+          activeSessions.some(
+            (session) => Number(session.planned_amount || 0) <= 0
+          )
+        ) {
+          throw new Error(
+            "Çok seanslı işlerde her aktif seans için planlanan tutar girilmelidir."
+          );
+        }
+
+        const activePlannedTotal = activeSessions.reduce(
+          (total, session) =>
+            total + Number(session.planned_amount || 0),
+          0
+        );
+
+        if (
+          Math.abs(activePlannedTotal - toplamUcretNumber) > 0.01
+        ) {
+          throw new Error(
+            "Aktif seans tutarlarının toplamı bilet toplam ücretine eşit olmalıdır."
+          );
+        }
+      }
 
       const { data, error } = await supabase.rpc(
         "create_yeni_bilet_page_ticket_v2",
@@ -492,6 +629,23 @@ export default function YeniBiletPage() {
 
       if (!createdTicket?.ticket_id) {
         throw new Error("Bilet oluşturuldu ancak bilet kimliği alınamadı.");
+      }
+
+      if (sourceLeadId) {
+        const { error: conversionError } = await supabase.rpc(
+          "mark_sales_lead_converted",
+          {
+            p_lead_id: sourceLeadId,
+            p_ticket_id: createdTicket.ticket_id,
+          }
+        );
+
+        if (conversionError) {
+          console.error(
+            "Potansiyel müşteri dönüşüm bağlantısı kurulamadı:",
+            conversionError.message
+          );
+        }
       }
 
       setSuccessMessage(`${createdTicket.ticket_no} numaralı bilet oluşturuldu.`);
@@ -534,6 +688,17 @@ export default function YeniBiletPage() {
             </p>
           )}
         </div>
+
+        {sourceLeadId ? (
+          <div className="mb-6 rounded-3xl border border-sky-500/30 bg-sky-500/10 p-5 text-sky-100">
+            <p className="font-black">Potansiyel müşteri kaydı içe aktarıldı</p>
+            <p className="mt-2 text-sm text-sky-100/80">
+              {sourceLeadName || "Müşteri"} için ad, telefon, kaynak,
+              tasarımcı, teklif tutarı ve tasarım notu otomatik dolduruldu.
+              Seans tarihini ve ödeme bilgilerini kontrol ederek bileti oluştur.
+            </p>
+          </div>
+        ) : null}
 
         {errorMessage && (
           <div className="rounded-3xl bg-red-500/10 border border-red-500/30 p-5 mb-6 text-red-100">
@@ -585,6 +750,7 @@ export default function YeniBiletPage() {
                 >
                   <option value="sosyal_medya">Sosyal medya</option>
                   <option value="kapi">Kapı müşterisi</option>
+                  <option value="diger">Diğer</option>
                 </select>
               </Field>
             </div>

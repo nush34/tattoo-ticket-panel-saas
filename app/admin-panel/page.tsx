@@ -796,8 +796,31 @@ export default function AdminPanelPage() {
           ({ session }) => session.status === "cancelled"
         ).length,
         ucret: completedSessions.reduce(
-          (total, { session }) =>
-            total + Number(session.planned_amount || 0),
+          (total, { ticket, session }) => {
+            const plannedAmount = Number(
+              session.planned_amount || 0
+            );
+
+            // Eski tek seanslı biletlerde planned_amount 0 kalmış
+            // olabilir. Bu durumda ana bilet fiyatını sanatçı tutarı
+            // olarak kullanırız. Çok seanslı işlerde tahmin yapmayız.
+            if (plannedAmount > 0) {
+              return total + plannedAmount;
+            }
+
+            const ticketSessions = getSessions(ticket);
+
+            if (ticketSessions.length === 1) {
+              return (
+                total +
+                Number(
+                  getFinance(ticket)?.toplam_ucret || 0
+                )
+              );
+            }
+
+            return total;
+          },
           0
         ),
       };
